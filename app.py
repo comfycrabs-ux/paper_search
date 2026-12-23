@@ -34,6 +34,7 @@ with st.sidebar:
     include_preprints = st.checkbox("Include preprints", value=False)
     search_button = st.button("Search papers", type="primary", use_container_width=True)
 
+
 def clean_terms(raw: str) -> list[str]:
     terms = []
     for line in raw.splitlines():
@@ -45,10 +46,11 @@ def clean_terms(raw: str) -> list[str]:
                 terms.append(term)
     return terms
 
+
 def quote_term(term: str) -> str:
-    # Europe PMC query syntax; escape embedded quote marks.
-    safe = term.replace('"', r'\"')
+    safe = term.replace('"', r'\\"')
     return f'TITLE_ABS:"{safe}"'
+
 
 def build_query(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> str:
     joined = (" OR " if logic.startswith("Any") else " AND ").join(quote_term(t) for t in terms)
@@ -56,6 +58,7 @@ def build_query(terms: list[str], logic: str, years: tuple[int, int], include_pr
     if not include_preprints:
         query += " AND NOT PREPRINT:y"
     return query
+
 
 def fetch_papers(query: str, limit: int) -> list[dict[str, Any]]:
     papers: list[dict[str, Any]] = []
@@ -81,6 +84,22 @@ def fetch_papers(query: str, limit: int) -> list[dict[str, Any]]:
         time.sleep(0.15)
     return papers[:limit]
 
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def get_year_hit_count(base_query: str, year: int) -> int:
+    """Ask Europe PMC for its total hit count for one calendar publication year."""
+    year_query = f"({base_query}) AND PUB_YEAR:{year}"
+    response = requests.get(
+        API_URL,
+        params={"query": year_query, "format": "json", "pageSize": 1, "resultType": "lite"},
+        timeout=REQUEST_TIMEOUT,
+        headers={"User-Agent": "ChemistryPaperSearch/1.0 (academic research)"},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    return int(payload.get("hitCount", 0))
+
+
 def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
     rows = []
     for p in papers:
@@ -93,8 +112,8 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
         )
         rows.append({
             "Year": p.get("pubYear") or "",
-            "Title": re.sub(r"\s+", " ", p.get("title") or "").strip(),
-            "Abstract": re.sub(r"\s+", " ", p.get("abstractText") or "").strip(),
+            "Title": re.sub(r"\\s+", " ", p.get("title") or "").strip(),
+            "Abstract": re.sub(r"\\s+", " ", p.get("abstractText") or "").strip(),
             "Authors": p.get("authorString") or "",
             "Journal": p.get("journalTitle") or "",
             "DOI": doi,
@@ -110,23 +129,64 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
         df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
     return df
 
-def term_counts(df: pd.DataFrame, terms: list[str]) -> pd.DataFrame:
+
+def term_counts_from_retrieved_papers(df: pd.DataFrame, terms: list[str]) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame(columns=["Year", "Keyword", "Paper count"])
     records = []
     for term in terms:
         pattern = re.escape(term)
-        mask = (df["Title"].fillna("").str.contains(pattern, case=False, regex=True) |
-                df["Abstract"].fillna("").str.contains(pattern, case=False, regex=True))
+        mask = (
+            df["Title"].fillna("").str.contains(pattern, case=False, regex=True)
+            | df["Abstract"].fillna("").str.contains(pattern, case=False, regex=True)
+        )
         counts = df.loc[mask & df["Year"].notna()].groupby("Year").size()
         for year, count in counts.items():
             records.append({"Year": int(year), "Keyword": term, "Paper count": int(count)})
     return pd.DataFrame(records)
 
+
+def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Retrieve yearly total counts from the API, independent of the papers table result cap."""
+    keyword_records = []
+    total_records = []
+    year_list = list(range(years[0], years[1] + 1))
+    work_total = len(year_list) * (len(terms) + 1)
+    progress = st.progress(0, text="Counting matching papers by year from Europe PMC…")
+    done = 0
+
+    def make_unbounded_query(terms_for_query: list[str], operator: str) -> str:
+        joined = (f" {operator} ").join(quote_term(term) for term in terms_for_query)
+        query = f"({joined})"
+        if not include_preprints:
+            query += " AND NOT PREPRINT:y"
+        return query
+
+    try:
+        for term in terms:
+            term_query = make_unbounded_query([term], "OR")
+            for year in year_list:
+                count = get_year_hit_count(term_query, year)
+                keyword_records.append({"Year": year, "Keyword": term, "Paper count": count})
+                done += 1
+                progress.progress(done / work_total, text=f"Counting yearly matches: {term} — {year}")
+        combined_query = make_unbounded_query(terms, "OR" if logic.startswith("Any") else "AND")
+        for year in year_list:
+            count = get_year_hit_count(combined_query, year)
+            total_records.append({"Year": year, "Papers": count})
+            done += 1
+            progress.progress(done / work_total, text=f"Counting total matches: {year}")
+    finally:
+        progress.empty()
+    return pd.DataFrame(keyword_records), pd.DataFrame(total_records)
+
+
 if "papers_df" not in st.session_state:
     st.session_state.papers_df = pd.DataFrame()
     st.session_state.search_terms = []
     st.session_state.search_query = ""
+    st.session_state.trend_keywords = pd.DataFrame()
+    st.session_state.trend_totals = pd.DataFrame()
 
 if search_button:
     terms = clean_terms(keywords_raw)
@@ -141,6 +201,9 @@ if search_button:
                 st.session_state.search_terms = terms
                 st.session_state.search_query = query
                 st.session_state.retrieved_count = len(results)
+                trend_keywords, trend_totals = get_database_trends(terms, logic, year_range, include_preprints)
+                st.session_state.trend_keywords = trend_keywords
+                st.session_state.trend_totals = trend_totals
             except requests.RequestException as exc:
                 st.error(f"Could not reach Europe PMC: {exc}")
             except (ValueError, KeyError) as exc:
@@ -148,23 +211,27 @@ if search_button:
 
 df = st.session_state.papers_df
 if not df.empty:
-    st.success(f"Retrieved {len(df):,} unique papers. Results are limited to the maximum you selected.")
+    st.success(f"Retrieved {len(df):,} unique paper records for the papers table. The timeline uses database hit counts and is not limited by this retrieval cap.")
     tab_trends, tab_results, tab_export = st.tabs(["Publication trends", "Papers", "Export"])
     with tab_trends:
-        trend_data = term_counts(df, st.session_state.search_terms)
+        trend_data = st.session_state.trend_keywords
+        total_by_year = st.session_state.trend_totals
         if trend_data.empty:
-            st.info("No year-tagged results were available to chart.")
+            st.info("No year-by-year database counts were available.")
         else:
             chart = px.line(
                 trend_data, x="Year", y="Paper count", color="Keyword", markers=True,
-                title="Matching papers per publication year",
+                title="Matching papers per publication year (Europe PMC database counts)",
             )
-            chart.update_layout(xaxis_title="Publication year", yaxis_title="Number of retrieved papers", hovermode="x unified")
+            chart.update_layout(
+                xaxis_title="Publication year", yaxis_title="Number of matching database records",
+                hovermode="x unified", xaxis=dict(dtick=5, tickformat="d"),
+            )
             st.plotly_chart(chart, use_container_width=True)
-            total_by_year = df[df["Year"].notna()].groupby("Year").size().rename("Papers").reset_index()
-            bar = px.bar(total_by_year, x="Year", y="Papers", title="All retrieved papers per year")
+            bar = px.bar(total_by_year, x="Year", y="Papers", title="All papers matching the combined search per year")
+            bar.update_layout(xaxis_title="Publication year", yaxis_title="Matching database records", xaxis=dict(dtick=5, tickformat="d"))
             st.plotly_chart(bar, use_container_width=True)
-        st.caption("Counts reflect the retrieved result set, not necessarily the complete contents of every journal database. Keyword curves count papers where the term appears in the title or abstract.")
+        st.caption("These annual counts come from Europe PMC's total hitCount for each year, independently of the capped paper list. Keyword lines may overlap because a paper can match multiple terms. Europe PMC coverage varies by journal and publication type.")
     with tab_results:
         search_in = st.text_input("Filter displayed papers by title, abstract, author, or journal")
         shown = df
@@ -186,7 +253,8 @@ if not df.empty:
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Papers")
-            term_counts(df, st.session_state.search_terms).to_excel(writer, index=False, sheet_name="Keyword trends")
+            st.session_state.trend_keywords.to_excel(writer, index=False, sheet_name="Keyword trends")
+            st.session_state.trend_totals.to_excel(writer, index=False, sheet_name="Combined yearly counts")
         st.download_button("Download results as Excel", data=excel_buffer.getvalue(), file_name="chemistry_paper_search.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         st.markdown("**Search query used**")
         st.code(st.session_state.search_query)
