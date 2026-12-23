@@ -9,6 +9,7 @@ from typing import Any
 import pandas as pd
 import plotly.express as px
 import requests
+from requests.exceptions import ConnectionError, Timeout
 import streamlit as st
 
 API_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
@@ -30,7 +31,8 @@ with st.sidebar:
     logic = st.radio("Combine terms", ["Any term (OR)", "All terms (AND)"], horizontal=False)
     year_now = date.today().year
     year_range = st.slider("Publication years", 1900, year_now, (2000, year_now))
-    max_results = st.select_slider("Maximum papers to retrieve", options=[100, 250, 500, 1000, 2000, 5000], value=1000)
+    retrieve_all = st.checkbox("Retrieve all matching papers (no cap)", value=True, help="Fetch every matching record using paginated requests. Very broad searches can take a while.")
+    max_results = None if retrieve_all else st.select_slider("Maximum papers to retrieve", options=[1000, 5000, 10000, 25000, 50000, 100000], value=10000)
     include_preprints = st.checkbox("Include preprints", value=False)
     search_button = st.button("Search papers", type="primary", use_container_width=True)
 
@@ -60,49 +62,59 @@ def build_query(terms: list[str], logic: str, years: tuple[int, int], include_pr
     return query
 
 
-def fetch_papers(query: str, limit: int) -> list[dict[str, Any]]:
+def request_with_retry(url: str, *, params: dict[str, Any], timeout: int = REQUEST_TIMEOUT) -> requests.Response:
+    """Retry transient API disconnects and timeouts with exponential backoff."""
+    last_error: Exception | None = None
+    for attempt in range(6):
+        try:
+            response = requests.get(url, params=params, timeout=timeout, headers={"User-Agent": "ChemistryPaperSearch/1.1 (academic research)"})
+            response.raise_for_status()
+            return response
+        except (ConnectionError, Timeout, requests.HTTPError) as exc:
+            last_error = exc
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status not in (None, 429, 500, 502, 503, 504):
+                raise
+            if attempt == 5:
+                break
+            retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After")
+            try:
+                delay = min(60, float(retry_after)) if retry_after else min(30, 1.5 ** attempt)
+            except (TypeError, ValueError):
+                delay = min(30, 1.5 ** attempt)
+            time.sleep(delay)
+    raise requests.RequestException(f"Europe PMC request failed after 6 attempts: {last_error}") from last_error
+
+
+def fetch_papers(query: str, limit: int | None) -> list[dict[str, Any]]:
     papers: list[dict[str, Any]] = []
     cursor = "*"
-    while len(papers) < limit:
-        page_size = min(PAGE_SIZE, limit - len(papers))
-        response = requests.get(
-            API_URL,
-            params={
-                "query": query,
-                "format": "json",
-                "pageSize": page_size,
-                "cursorMark": cursor,
-                "resultType": "core",
-                "sort": "PUB_YEAR desc",
-            },
-            timeout=REQUEST_TIMEOUT,
-            headers={"User-Agent": "ChemistryPaperSearch/1.0 (academic research)"},
-        )
-        response.raise_for_status()
-        payload = response.json()
-        batch = payload.get("resultList", {}).get("result", [])
-        if not batch:
-            break
-        papers.extend(batch)
-        next_cursor = payload.get("nextCursorMark")
-        if not next_cursor or next_cursor == cursor or len(batch) < page_size:
-            break
-        cursor = next_cursor
-        time.sleep(0.15)
-    return papers[:limit]
+    progress = st.progress(0, text="Retrieving article records from Europe PMC…")
+    try:
+        while limit is None or len(papers) < limit:
+            page_size = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit - len(papers))
+            response = request_with_retry(API_URL, params={"query": query, "format": "json", "pageSize": page_size, "cursorMark": cursor, "resultType": "core", "sort": "PUB_YEAR desc"})
+            payload = response.json()
+            batch = payload.get("resultList", {}).get("result", [])
+            if not batch:
+                break
+            papers.extend(batch)
+            progress.progress(min(1.0, len(papers) / limit) if limit else 0.0, text=f"Retrieved {len(papers):,} records…")
+            next_cursor = payload.get("nextCursorMark")
+            if not next_cursor or next_cursor == cursor or len(batch) < page_size:
+                break
+            cursor = next_cursor
+            time.sleep(0.25)
+    finally:
+        progress.empty()
+    return papers if limit is None else papers[:limit]
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
 def get_year_hit_count(base_query: str, year: int) -> int:
     """Ask Europe PMC for its total hit count for one calendar publication year."""
     year_query = f"({base_query}) AND PUB_YEAR:{year}"
-    response = requests.get(
-        API_URL,
-        params={"query": year_query, "format": "json", "pageSize": 1, "resultType": "lite"},
-        timeout=REQUEST_TIMEOUT,
-        headers={"User-Agent": "ChemistryPaperSearch/1.0 (academic research)"},
-    )
-    response.raise_for_status()
+    response = request_with_retry(API_URL, params={"query": year_query, "format": "json", "pageSize": 1, "resultType": "lite"})
     return int(response.json().get("hitCount", 0))
 
 
@@ -187,7 +199,7 @@ if search_button:
         query = build_query(terms, logic, year_range, include_preprints)
         with st.spinner("Searching Europe PMC and retrieving article metadata…"):
             try:
-                results = fetch_papers(query, int(max_results))
+                results = fetch_papers(query, max_results)
                 st.session_state.papers_df = normalize(results)
                 st.session_state.search_terms = terms
                 st.session_state.search_query = query
