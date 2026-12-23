@@ -130,6 +130,7 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
         )
         rows.append({
             "Year": p.get("pubYear") or "",
+            "Citation count": int(p.get("citedByCount") or 0),
             "Title": re.sub(r"\s+", " ", p.get("title") or "").strip(),
             "Abstract": re.sub(r"\s+", " ", p.get("abstractText") or "").strip(),
             "Authors": p.get("authorString") or "",
@@ -144,6 +145,23 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
     if not df.empty:
         df = df.drop_duplicates(subset=["DOI", "Title"], keep="first")
         df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype("Int64")
+        df["Citation count"] = pd.to_numeric(df["Citation count"], errors="coerce").fillna(0).astype(int)
+
+        # Compare citation counts only with papers from the same publication year
+        # within this search's retrieved set, reducing the age advantage of older work.
+        df["Citation signal"] = "Typical / not flagged"
+        valid_years = df["Year"].dropna().unique()
+        for publication_year in valid_years:
+            year_mask = df["Year"] == publication_year
+            year_citations = df.loc[year_mask, "Citation count"]
+            if year_citations.empty:
+                continue
+            percentile_rank = year_citations.rank(method="max", pct=True)
+            signals = pd.Series("Typical / not flagged", index=year_citations.index)
+            signals.loc[(percentile_rank >= 0.75) & (year_citations > 0)] = "Top 25% for publication year"
+            signals.loc[(percentile_rank >= 0.90) & (year_citations > 0)] = "Top 10% for publication year"
+            df.loc[year_mask, "Citation signal"] = signals
+
         df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
     return df
 
@@ -250,8 +268,25 @@ if not df.empty:
             "Keyword lines may overlap because a paper can match multiple terms. Europe PMC coverage varies by journal and publication type."
         )
     with tab_results:
+        sort_papers = st.selectbox(
+            "Order papers",
+            ["Newest first", "Most cited first", "Citation signal first"],
+            key="paper_sort_order",
+        )
         search_in = st.text_input("Filter displayed papers by title, abstract, author, or journal")
-        shown = df
+        if sort_papers == "Most cited first":
+            shown = df.sort_values(["Citation count", "Year"], ascending=[False, False], na_position="last")
+        elif sort_papers == "Citation signal first":
+            signal_order = {
+                "Top 10% for publication year": 0,
+                "Top 25% for publication year": 1,
+                "Typical / not flagged": 2,
+            }
+            shown = df.assign(_signal_order=df["Citation signal"].map(signal_order)).sort_values(
+                ["_signal_order", "Citation count", "Year"], ascending=[True, False, False]
+            ).drop(columns=["_signal_order"])
+        else:
+            shown = df
         if search_in.strip():
             needle = search_in.strip()
             searchable = df[["Title", "Abstract", "Authors", "Journal"]].fillna("").astype(str).agg(" ".join, axis=1)
@@ -263,9 +298,11 @@ if not df.empty:
             column_config={"Source link": st.column_config.LinkColumn("Source link")},
         )
         st.subheader(f"Abstracts ({len(shown):,} records shown)")
+        st.caption("Citation signals compare papers with others from the same publication year in this search's retrieved results. Citation counts are from Europe PMC and may not include citations indexed elsewhere.")
         with st.container(height=650):
             for _, row in shown.iterrows():
                 st.markdown(f"**{row['Year']} — {row['Title']}**")
+                st.caption(f"Citations: {row['Citation count']:,}  •  {row['Citation signal']}")
                 st.write(row["Abstract"] or "Abstract not supplied by the source.")
                 if row["Source link"]:
                     st.link_button("Open paper record", row["Source link"])
