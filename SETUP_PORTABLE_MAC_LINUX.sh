@@ -28,7 +28,6 @@ esac
 
 RUNTIME="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME"
 UV="$RUNTIME/uv"
-VENV="$RUNTIME/venv"
 DOWNLOADS="$RUNTIME/uv-download"
 mkdir -p "$RUNTIME" "$DOWNLOADS"
 export UV_PYTHON_INSTALL_DIR="$RUNTIME/python"
@@ -48,11 +47,8 @@ fi
 echo "Installing a private Python runtime on this USB drive..."
 "$UV" python install 3.12
 
-echo "Creating the portable app environment..."
-"$UV" venv --python 3.12 --python-preference only-managed "$VENV"
-
-echo "Installing the app and its libraries..."
-"$UV" pip install --python "$VENV/bin/python" -r "$ROOT/requirements.txt"
+echo "Preparing the app libraries on this USB drive..."
+"$UV" run --python 3.12 --with-requirements "$ROOT/requirements.txt" -- streamlit --version
 
 echo ""
 echo "Portable setup is complete for this $PLATFORM computer."

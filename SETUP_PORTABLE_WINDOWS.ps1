@@ -13,7 +13,6 @@ $Runtime = Join-Path $Root ".portable-runtime\windows-$ArchName"
 $UvFolder = Join-Path $Runtime "uv-download"
 $UvZip = Join-Path $Runtime "uv.zip"
 $UvExe = Join-Path $Runtime "uv.exe"
-$Venv = Join-Path $Runtime "venv"
 
 New-Item -ItemType Directory -Force -Path $Runtime, $UvFolder | Out-Null
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $Runtime "python"
@@ -32,12 +31,8 @@ Write-Host "Installing a private Python runtime on this USB drive..."
 & $UvExe python install 3.12
 if ($LASTEXITCODE -ne 0) { throw "Python runtime installation failed." }
 
-Write-Host "Creating the portable app environment..."
-& $UvExe venv --python 3.12 --python-preference only-managed $Venv
-if ($LASTEXITCODE -ne 0) { throw "Virtual environment creation failed." }
-
-Write-Host "Installing the app and its libraries..."
-& $UvExe pip install --python (Join-Path $Venv "Scripts\python.exe") -r (Join-Path $Root "requirements.txt")
+Write-Host "Preparing the app libraries on this USB drive..."
+& $UvExe run --python 3.12 --with-requirements (Join-Path $Root "requirements.txt") -- streamlit --version
 if ($LASTEXITCODE -ne 0) { throw "Library installation failed." }
 
 Write-Host ""

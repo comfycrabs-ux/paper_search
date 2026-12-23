@@ -16,11 +16,14 @@ case "$OS_NAME" in
   *) echo "Use this launcher on macOS or Linux."; read -r _; exit 1 ;;
 esac
 
-PYTHON="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME/venv/bin/python"
-if [ ! -x "$PYTHON" ]; then
+RUNTIME="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME"
+UV="$RUNTIME/uv"
+if [ ! -x "$UV" ]; then
   echo "First-time setup is needed. An internet connection is required."
   /bin/sh "$ROOT/SETUP_PORTABLE_MAC_LINUX.sh"
 fi
 
+export UV_PYTHON_INSTALL_DIR="$RUNTIME/python"
+export UV_CACHE_DIR="$RUNTIME/cache"
 echo "Starting Chemistry Paper Search..."
-"$PYTHON" -m streamlit run "$ROOT/app.py" --server.address 127.0.0.1 --server.port 8501
+"$UV" run --python 3.12 --with-requirements "$ROOT/requirements.txt" -- streamlit run "$ROOT/app.py" --server.address 127.0.0.1 --server.port 8501
