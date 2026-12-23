@@ -190,6 +190,106 @@ def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return overall.reset_index(drop=True), yearly.reset_index(drop=True)
 
 
+
+# Curated text patterns for reaction-family and functional-group screening.
+# This is deliberately a transparent first-pass classifier, not reaction extraction
+# from molecular structures or a claim that every paper experimentally performs the reaction.
+REACTION_FAMILIES = {
+    "[2+2] cycloaddition": [r"\[?\s*2\s*\+\s*2\s*\]?\s*(?:cycloaddition|cycloadditions)?", r"[2+2] cycloaddition", r"photochemical\s+cycloaddition"],
+    "[4+2] cycloaddition / Diels–Alder": [r"\[?\s*4\s*\+\s*2\s*\]?\s*(?:cycloaddition)?", r"diels[–-]?alder"],
+    "[3+2] cycloaddition": [r"\[?\s*3\s*\+\s*2\s*\]?\s*(?:cycloaddition)?", r"1,3-dipolar cycloaddition", r"hüisgen", r"huisgen", r"azide[- ]alkyne cycloaddition", r"click reaction"],
+    "Other cycloadditions": [r"\[?\s*[2-6]\s*\+\s*[2-6]\s*\]?\s*cycloaddition", r"cycloaddition reaction"],
+    "Suzuki–Miyaura coupling": [r"suzuki(?:[–-]miyaura)?"],
+    "Heck coupling": [r"\bheck(?: reaction| coupling)?\b"],
+    "Sonogashira coupling": [r"\bsonogashira\b"],
+    "Negishi coupling": [r"\bnegishi\b"],
+    "Stille coupling": [r"\bstille coupling\b", r"\bstille reaction\b"],
+    "Buchwald–Hartwig amination": [r"buchwald[–-]hartwig"],
+    "Ullmann coupling": [r"\bullmann\b"],
+    "C–H functionalisation": [r"\bc[–-]?h (?:activation|functionalization|functionalisation|arylation|alkylation|amination|borylation)\b", r"direct c[–-]?h"],
+    "Olefin metathesis": [r"\b(?:olefin|alkene) metathesis\b", r"\bring[ -]closing metathesis\b", r"\bcross metathesis\b", r"\brcm\b"],
+    "Hydrogenation": [r"\bhydrogenation\b", r"\benantioselective hydrogenation\b"],
+    "Oxidation": [r"\boxidation\b", r"\boxidative (?:coupling|functionalization|functionalisation|cyclization|cyclisation)\b"],
+    "Reduction": [r"\breduction\b", r"\breductive (?:amination|coupling|cyclization|cyclisation)\b"],
+    "Hydroboration": [r"\bhydroboration\b"],
+    "Epoxidation": [r"\bepoxidation\b", r"\bepoxidation of\b"],
+    "Cyclopropanation": [r"\bcyclopropanation\b"],
+    "Amination": [r"\bamination\b", r"\bamination of\b"],
+    "Borylation": [r"\bborylation\b"],
+    "Fluorination": [r"\bfluorination\b", r"\btrifluoromethylation\b", r"\btrifluoromethylation\b"],
+    "Silylation": [r"\bsilylation\b"],
+    "Acylation": [r"\bacylation\b", r"\bacylative\b"],
+    "Nucleophilic substitution": [r"\bnucleophilic substitution\b", r"\bsn[12]\b"],
+    "Electrophilic aromatic substitution": [r"\belectrophilic aromatic substitution\b", r"\baromatic electrophilic substitution\b"],
+    "Radical functionalisation": [r"\bradical (?:addition|coupling|functionalization|functionalisation|cyclization|cyclisation)\b", r"\bf ree radical\b"],
+    "Photoredox catalysis": [r"\bphotoredox\b", r"\bvisible[ -]light (?:photocatalysis|catalysis)\b"],
+    "Electrochemical transformation": [r"\belectro(?:chemical|catalytic) (?:synthesis|oxidation|reduction|coupling|amination|functionalization|functionalisation)\b", r"\belectrosynthesis\b"],
+}
+
+FUNCTIONAL_GROUPS = {
+    "Alkenes": [r"\balkene?s?\b", r"\bolefin?s?\b", r"\bvinyl\b"],
+    "Alkynes": [r"\balkyne?s?\b", r"\bacetylene?s?\b", r"\bethynyl\b"],
+    "Arenes / aryl groups": [r"\barene?s?\b", r"\baryl\b", r"\baromatic ring\b"],
+    "Aryl / alkyl halides": [r"\baryl halide?s?\b", r"\balkyl halide?s?\b", r"\bhalogenated (?:arene?s?|compound?s?)\b", r"\baryl chloride?s?\b", r"\baryl bromide?s?\b", r"\baryl iodide?s?\b"],
+    "Alcohols / phenols": [r"\balcohol?s?\b", r"\bphenol?s?\b", r"\bhydroxyl group\b"],
+    "Aldehydes / ketones": [r"\baldehyde?s?\b", r"\bketone?s?\b", r"\bcarbonyl group\b"],
+    "Carboxylic acids": [r"\bcarboxylic acid?s?\b"],
+    "Esters": [r"\bester?s?\b"],
+    "Amides": [r"\bamide?s?\b", r"\blactam?s?\b"],
+    "Amines": [r"\bamine?s?\b", r"\bamino group\b"],
+    "Nitriles": [r"\bnitrile?s?\b", r"\bcyano group\b"],
+    "Azides": [r"\bazide?s?\b"],
+    "Epoxides": [r"\bepoxide?s?\b", r"\boxirane?s?\b"],
+    "Boronic acids / boronates": [r"\bboronic acid?s?\b", r"\bboronate?s?\b", r"\borganoboron\b"],
+    "Nitro compounds": [r"\bnitro (?:compound?s?|group)\b", r"\bnitroarene?s?\b"],
+    "Sulfur-containing groups": [r"\bthiol?s?\b", r"\bsulfide?s?\b", r"\bsulfoxide?s?\b", r"\bsulfone?s?\b", r"\bthioether?s?\b"],
+    "Heterocycles": [r"\bheterocycl(?:e|es|ic)\b", r"\bpyridine?s?\b", r"\bindole?s?\b", r"\bimidazole?s?\b", r"\bthiophene?s?\b", r"\bfuran?s?\b"],
+}
+
+
+def _count_pattern_matches(text: str, patterns: list[str]) -> bool:
+    return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns)
+
+
+def analyse_reactivity(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Count papers mentioning curated reaction families and functional groups."""
+    reaction_rows = []
+    group_rows = []
+    yearly_reactions = []
+    yearly_groups = []
+    for _, row in df.iterrows():
+        year = int(row["Year"]) if pd.notna(row.get("Year")) else None
+        text = f"{row.get('Title', '')} {row.get('Abstract', '')}"
+        for name, patterns in REACTION_FAMILIES.items():
+            if _count_pattern_matches(text, patterns):
+                reaction_rows.append({"Category": name, "Year": year})
+                if year is not None:
+                    yearly_reactions.append({"Year": year, "Category": name})
+        for name, patterns in FUNCTIONAL_GROUPS.items():
+            if _count_pattern_matches(text, patterns):
+                group_rows.append({"Functional group": name, "Year": year})
+                if year is not None:
+                    yearly_groups.append({"Year": year, "Functional group": name})
+
+    def summarise(rows: list[dict[str, Any]], category_col: str) -> pd.DataFrame:
+        if not rows:
+            return pd.DataFrame(columns=[category_col, "Papers", "Share of retrieved papers"])
+        counts = pd.DataFrame(rows).groupby(category_col).size().rename("Papers").reset_index()
+        counts["Share of retrieved papers"] = (counts["Papers"] / max(len(df), 1) * 100).round(1)
+        return counts.sort_values(["Papers", category_col], ascending=[False, True]).reset_index(drop=True)
+
+    def yearly(rows: list[dict[str, Any]], category_col: str) -> pd.DataFrame:
+        if not rows:
+            return pd.DataFrame(columns=["Year", category_col, "Papers"])
+        return pd.DataFrame(rows).groupby(["Year", category_col]).size().rename("Papers").reset_index()
+
+    return (
+        summarise(reaction_rows, "Category"),
+        summarise(group_rows, "Functional group"),
+        yearly(yearly_reactions, "Category"),
+        yearly(yearly_groups, "Functional group"),
+    )
+
 def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Retrieve yearly total counts from the API, independent of the papers table result cap."""
     keyword_records = []
@@ -268,7 +368,7 @@ if not df.empty:
         f"Retrieved {len(df):,} unique paper records for the papers table. "
         "The timeline uses database hit counts and is not limited by this retrieval cap."
     )
-    tab_trends, tab_topics, tab_results = st.tabs(["Publication trends", "Topic analysis", "Papers"])
+    tab_trends, tab_topics, tab_reactivity, tab_results = st.tabs(["Publication trends", "Topic analysis", "Reactivity analysis", "Papers"])
     with tab_trends:
         trend_data = st.session_state.trend_keywords
         total_by_year = st.session_state.trend_totals
@@ -312,6 +412,47 @@ if not df.empty:
                 pivot = yearly_top.pivot(index="Term", columns="Year", values="Frequency").fillna(0)
                 st.dataframe(pivot, use_container_width=True)
             st.caption(f"Topic terms are derived from the {len(df):,} papers currently retrieved. Results may be incomplete when retrieval is capped, and word frequency is not the same as topic importance.")
+
+    with tab_reactivity:
+        st.subheader("Reaction-family and functional-group landscape")
+        st.caption("A transparent text-screening tool: it counts papers whose titles or abstracts mention curated reaction names or functional-group terms. It does not infer reaction mechanisms or inspect molecular structures.")
+        reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
+        if reaction_counts.empty and group_counts.empty:
+            st.info("No reaction-family or functional-group mentions were detected in the retrieved titles and abstracts.")
+        else:
+            st.markdown("**Reaction families**")
+            if not reaction_counts.empty:
+                left, right = st.columns(2)
+                with left:
+                    st.metric("Most-mentioned transformation", reaction_counts.iloc[0]["Category"], f"{int(reaction_counts.iloc[0]['Papers']):,} papers")
+                with right:
+                    least = reaction_counts.iloc[-1]
+                    st.metric("Least-mentioned detected transformation", least["Category"], f"{int(least['Papers']):,} papers")
+                st.caption("The least-mentioned item means least frequent among the reaction families detected by this dictionary. It does not prove that the chemistry itself is rare.")
+                reaction_chart = px.bar(reaction_counts.sort_values("Papers"), x="Papers", y="Category", orientation="h", title="Reaction families ranked by number of papers")
+                reaction_chart.update_layout(xaxis_title="Papers mentioning transformation", yaxis_title="", height=max(500, 28 * len(reaction_counts)))
+                st.plotly_chart(reaction_chart, use_container_width=True)
+                st.dataframe(reaction_counts, use_container_width=True, hide_index=True)
+                if not reaction_yearly.empty:
+                    selected_reactions = st.multiselect("Reaction families to compare over time", reaction_counts["Category"].tolist(), default=reaction_counts.head(min(8, len(reaction_counts)))["Category"].tolist(), key="reactivity_yearly_selection")
+                    if selected_reactions:
+                        chart_data = reaction_yearly[reaction_yearly["Category"].isin(selected_reactions)]
+                        chart = px.line(chart_data, x="Year", y="Papers", color="Category", markers=True, title="Publication activity by reaction family")
+                        chart.update_layout(xaxis_title="Publication year", yaxis_title="Papers mentioning transformation", hovermode="x unified")
+                        st.plotly_chart(chart, use_container_width=True)
+            st.markdown("**Functional groups**")
+            if not group_counts.empty:
+                group_chart = px.bar(group_counts.sort_values("Papers"), x="Papers", y="Functional group", orientation="h", title="Functional groups ranked by number of papers")
+                group_chart.update_layout(xaxis_title="Papers mentioning group", yaxis_title="", height=max(420, 26 * len(group_counts)))
+                st.plotly_chart(group_chart, use_container_width=True)
+                st.dataframe(group_counts, use_container_width=True, hide_index=True)
+                if not group_yearly.empty:
+                    selected_groups = st.multiselect("Functional groups to compare over time", group_counts["Functional group"].tolist(), default=group_counts.head(min(8, len(group_counts)))["Functional group"].tolist(), key="functional_group_yearly_selection")
+                    if selected_groups:
+                        group_chart_year = px.line(group_yearly[group_yearly["Functional group"].isin(selected_groups)], x="Year", y="Papers", color="Functional group", markers=True, title="Functional-group mentions by publication year")
+                        group_chart_year.update_layout(xaxis_title="Publication year", yaxis_title="Papers mentioning group", hovermode="x unified")
+                        st.plotly_chart(group_chart_year, use_container_width=True)
+        st.warning("Interpretation limits: this first version relies on a curated dictionary and titles/abstracts. Synonyms, unusual naming, and implicit transformations may be missed; papers can mention a reaction without studying it as their main result. Results are limited to the retrieved paper set, especially if you set a retrieval cap. Treat low counts as leads for manual investigation, not proof of a research gap.")
     with tab_results:
         sort_papers = st.selectbox(
             "Order papers",
@@ -372,6 +513,11 @@ if not df.empty:
             topic_overall, topic_yearly = extract_topics(df)
             topic_overall.to_excel(writer, index=False, sheet_name="Topic terms")
             topic_yearly.to_excel(writer, index=False, sheet_name="Topic terms by year")
+            reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
+            reaction_counts.to_excel(writer, index=False, sheet_name="Reaction families")
+            group_counts.to_excel(writer, index=False, sheet_name="Functional groups")
+            reaction_yearly.to_excel(writer, index=False, sheet_name="Reactions by year")
+            group_yearly.to_excel(writer, index=False, sheet_name="Groups by year")
         st.download_button(
             "Download results as Excel",
             data=excel_buffer.getvalue(),
