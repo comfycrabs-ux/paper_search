@@ -212,7 +212,6 @@ def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
             if len(token) >= 3
             and token not in TOPIC_STOPWORDS
             and not token.isdigit()
-            and not token.startswith(("sub-", "pre-", "non-"))
         ]
         for token in set(tokens):
             records.append({"Year": int(year) if pd.notna(year) else None, "Term": token, "Frequency": tokens.count(token)})
