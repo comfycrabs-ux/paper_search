@@ -34,7 +34,7 @@ with st.sidebar:
     retrieve_all = st.checkbox("Retrieve all matching papers (no cap)", value=True, help="Fetch every matching record using paginated requests. Very broad searches can take a while.")
     max_results = None if retrieve_all else st.select_slider("Maximum papers to retrieve", options=[1000, 5000, 10000, 25000, 50000, 100000], value=10000)
     include_preprints = st.checkbox("Include preprints", value=False)
-    search_button = st.button("Search papers", type="primary", use_container_width=True)
+    search_button = st.button("Search papers", type="primary", use_container_width=True, key="search_papers_button")
 
 
 def clean_terms(raw: str) -> list[str]:
@@ -196,6 +196,14 @@ if search_button:
     if not terms:
         st.warning("Please enter at least one keyword or phrase.")
     else:
+        # Clear the previous result set immediately so that a failed or empty
+        # second search cannot leave the previous search looking like the new one.
+        st.session_state.papers_df = pd.DataFrame()
+        st.session_state.search_terms = []
+        st.session_state.search_query = ""
+        st.session_state.trend_keywords = pd.DataFrame()
+        st.session_state.trend_totals = pd.DataFrame()
+        st.session_state.retrieved_count = 0
         query = build_query(terms, logic, year_range, include_preprints)
         with st.spinner("Searching Europe PMC and retrieving article metadata…"):
             try:
