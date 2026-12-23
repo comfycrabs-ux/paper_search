@@ -166,71 +166,161 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
     return df
 
 
-# General academic and publishing language that is common in abstracts but rarely identifies a chemistry topic.
-# Keep this list deliberately separate from the reaction/functional-group dictionaries below.
-TOPIC_STOPWORDS = set("""a an the and or but if while with without of to in on for from by as at into over under between during through about against after before above below up down out off again further then once here there when where why how all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had do does did this that these those it its their theirs them they we our ours you your yours i me my mine he she his her who whom which what
-paper papers study studies article articles research result results
-sub pre non per via eg etc et al fig figs table tables figure figures
-sup supp supplementary supporting support supports supported
-structure structures structural structurally
-scheme schemes schematic schematically
-section sections chapter chapters
-available availability
-additional additionally
-application applications applied applying
-conclusion conclusions
-supplementary material
-using used use based novel new firstly secondly finally also however therefore thus hence moreover furthermore
-may might could would shall
-show shows showed shown demonstrate demonstrates demonstrated indicating indicates indicated
-report reports reported reporting present presents presented
-obtain obtains obtained obtaining found find findings observed observes observed
-include includes included including exclude excludes excluded
-provide provides provided providing
-perform performs performed performing carry carried conduct conducted
-method methods approach approaches technique techniques strategy strategies procedure procedures
-analysis analyses analytical evaluation evaluations
-effect effects influence influences influenced role roles impact impacts
-property properties characteristic characteristics behaviour behavior
-different various several many much more less higher lower high low large small
-good better best poor significant significantly considerable considerably
-possible possibly potential potentially effective effectively efficient efficiently
-important interesting particular particularly specific specifically general generally
-increase increases increased increasing decrease decreases decreased decreasing
-respectively approximately nearly almost around
-first second third fourth
-corresponding associated related relevant similar
-order orders
-well further
-""".split())
+# Topic analysis uses a curated chemistry research-theme dictionary rather than generic word counts.
+# Each paper contributes at most once to each topic. Patterns target specific research subjects,
+# materials, applications, and specialised methods; broad words such as "synthesis", "structure",
+# "diffraction", and "catalysis" are intentionally not topics on their own.
+CHEMISTRY_TOPICS = {
+    "Metal-organic frameworks (MOFs)": [r"\bmetal[ -]organic frameworks?\b", r"\bMOFs?\b"],
+    "Covalent organic frameworks (COFs)": [r"\bcovalent organic frameworks?\b", r"\bCOFs?\b"],
+    "Zeolites and molecular sieves": [r"\bzeolites?\b", r"\bmolecular sieves?\b"],
+    "Perovskite materials": [r"\bperovskites?\b", r"\bperovskite solar cells?\b"],
+    "Quantum dots": [r"\bquantum dots?\b", r"\bcolloidal quantum dots?\b"],
+    "Graphene and 2D materials": [r"\bgraphene\b", r"\b(?:two|2)[ -]?dimensional materials?\b", r"\bMXenes?\b", r"\btransition metal dichalcogenides?\b", r"\bTMDs?\b"],
+    "Carbon nanotubes": [r"\bcarbon nanotubes?\b", r"\bCNTs?\b"],
+    "Single-atom catalysts": [r"\bsingle[ -]atom catalysts?\b", r"\bSACs?\b"],
+    "Enzyme catalysis": [r"\benzyme[ -]cataly[sz]ed\b", r"\bbiocatalysis\b", r"\bbiocatalytic\b"],
+    "Asymmetric catalysis": [r"\basymmetric catalysis\b", r"\benantioselective catalysis\b", r"\benantioselective synthesis\b"],
+    "Organocatalysis": [r"\borganocatalys(?:is|ts|tic)\b", r"\borgano[ -]cataly[sz]ed\b"],
+    "Photocatalysis": [r"\bphotocatalys(?:is|t|tic)\b", r"\bphotocatalytic\b"],
+    "Photoredox chemistry": [r"\bphotoredox\b", r"\bphoto[ -]?redox\b"],
+    "Electrocatalysis": [r"\belectrocatalys(?:is|t|tic)\b"],
+    "Electrochemical energy storage": [r"\belectrochemical energy storage\b", r"\bredox flow batteries?\b"],
+    "Lithium-ion batteries": [r"\blithium[ -]ion batteries?\b", r"\bLi[ -]?ion batteries?\b"],
+    "Sodium-ion batteries": [r"\bsodium[ -]ion batteries?\b", r"\bNa[ -]?ion batteries?\b"],
+    "Solid-state batteries": [r"\bsolid[ -]state batteries?\b", r"\bsolid electrolytes?\b"],
+    "Lithium-sulfur batteries": [r"\blithium[ -]sulfur batteries?\b", r"\bLi[ -]?S batteries?\b"],
+    "Metal-air batteries": [r"\bmetal[ -]air batteries?\b", r"\bzinc[ -]air batteries?\b"],
+    "Supercapacitors": [r"\bsupercapacitors?\b", r"\belectrochemical capacitors?\b"],
+    "Fuel cells": [r"\bfuel cells?\b", r"\bproton exchange membrane fuel cells?\b", r"\bPEMFCs?\b"],
+    "Hydrogen storage": [r"\bhydrogen storage\b", r"\bhydrogen carriers?\b", r"\bmetal hydrides?\b"],
+    "Hydrogen evolution reaction (HER)": [r"\bhydrogen evolution reaction\b", r"\bHER\b"],
+    "Oxygen evolution reaction (OER)": [r"\boxygen evolution reaction\b", r"\bOER\b"],
+    "Oxygen reduction reaction (ORR)": [r"\boxygen reduction reaction\b", r"\bORR\b"],
+    "Carbon dioxide capture": [r"\bCO2 capture\b", r"\bcarbon dioxide capture\b", r"\bdirect air capture\b", r"\bDAC\b"],
+    "Carbon dioxide electroreduction": [r"\bCO2 electroreduction\b", r"\belectrochemical CO2 reduction\b", r"\bcarbon dioxide reduction\b", r"\bCO2RR\b"],
+    "Nitrogen fixation": [r"\bnitrogen fixation\b", r"\bdinitrogen reduction\b", r"\bN2 reduction\b"],
+    "Photocatalytic water splitting": [r"\bphotocatalytic water splitting\b", r"\bsolar water splitting\b", r"\bphotoelectrochemical water splitting\b"],
+    "Plastic recycling and depolymerisation": [r"\bplastic (?:recycling|upcycling|depolymeri[sz]ation)\b", r"\bpolymer depolymeri[sz]ation\b", r"\bchemical recycling of plastics\b"],
+    "Biomass valorisation": [r"\bbiomass valori[sz]ation\b", r"\blignin (?:valorization|valorisation|depolymeri[sz]ation)\b", r"\bcellulose conversion\b"],
+    "PFAS remediation": [r"\bPFAS\b", r"\bper[ -]?(?:and )?polyfluoroalkyl substances?\b"],
+    "Organic photovoltaics": [r"\borganic photovoltaics?\b", r"\bOPVs?\b"],
+    "Dye-sensitised solar cells": [r"\bdye[ -]sensiti[sz]ed solar cells?\b", r"\bDSSCs?\b"],
+    "OLED materials": [r"\bOLEDs?\b", r"\borganic light[ -]emitting diodes?\b"],
+    "Thermoelectric materials": [r"\bthermoelectric materials?\b", r"\bthermoelectrics?\b"],
+    "Luminescent materials": [r"\bphotoluminescen(?:ce|t)\b", r"\bchemiluminescen(?:ce|t)\b", r"\belectroluminescen(?:ce|t)\b"],
+    "Supramolecular chemistry": [r"\bsupramolecular\b", r"\bhost[ -]guest chemistry\b", r"\bmolecular recognition\b"],
+    "Molecular self-assembly": [r"\bmolecular self[ -]assembly\b", r"\bself[ -]assembled (?:monolayers|materials|nanostructures)\b"],
+    "Mechanochemistry": [r"\bmechanochemistry\b", r"\bmechanochemical\b", r"\bball[ -]milling\b"],
+    "Continuous-flow chemistry": [r"\bcontinuous[ -]flow chemistry\b", r"\bflow chemistry\b", r"\bflow synthesis\b", r"\bmicroreactors?\b"],
+    "Microfluidic chemistry": [r"\bmicrofluidics?\b", r"\bmicrofluidic reactors?\b"],
+    "C-H activation and functionalisation": [r"\bC[ -]?H activation\b", r"\bC[ -]?H functional(?:i[sz]ation|i[sz]ing)\b", r"\bdirect C[ -]?H arylation\b"],
+    "Cross-coupling chemistry": [r"\bSuzuki[ -]?Miyaura\b", r"\bBuchwald[ -]?Hartwig\b", r"\bNegishi coupling\b", r"\bSonogashira coupling\b", r"\bStille coupling\b", r"\bKumada coupling\b"],
+    "Olefin metathesis": [r"\bolefin metathesis\b", r"\bring[ -]closing metathesis\b", r"\bcross[ -]metathesis\b"],
+    "Click chemistry": [r"\bclick chemistry\b", r"\bazide[ -]alkyne cycloaddition\b", r"\bCuAAC\b"],
+    "Total synthesis of natural products": [r"\btotal synthesis\b", r"\bnatural product synthesis\b", r"\btotal syntheses\b"],
+    "Peptide synthesis and modification": [r"\bpeptide synthesis\b", r"\bpeptide ligation\b", r"\bsolid[ -]phase peptide synthesis\b", r"\bSPPS\b"],
+    "Protein bioconjugation": [r"\bbioconjugation\b", r"\bprotein conjugation\b", r"\bsite[ -]selective protein labelling\b"],
+    "Chemical biology and bioorthogonal chemistry": [r"\bbioorthogonal\b", r"\bchemical biology\b", r"\blive[ -]cell labelling\b"],
+    "Medicinal chemistry and drug discovery": [r"\bmedicinal chemistry\b", r"\bdrug discovery\b", r"\blead optimisation\b", r"\blead optimization\b"],
+    "Polymerisation catalysis": [r"\bpolymeri[sz]ation catalys(?:is|t)\b", r"\bring[ -]opening polymeri[sz]ation\b", r"\bROP\b"],
+    "Conducting polymers": [r"\bconducting polymers?\b", r"\bconjugated polymers?\b"],
+    "Polymer electrolytes": [r"\bpolymer electrolytes?\b", r"\bsolid polymer electrolytes?\b"],
+    "Chiral materials and chiroptical systems": [r"\bchiral materials?\b", r"\bcircularly polarised luminescence\b", r"\bCPL\b"],
+    "Lanthanide and rare-earth chemistry": [r"\blanthanide complexes?\b", r"\brare[ -]earth (?:metals?|elements?|complexes?)\b"],
+    "Actinide chemistry": [r"\bactinide chemistry\b", r"\buranium complexes?\b", r"\bplutonium complexes?\b"],
+    "Metal-organic cages and capsules": [r"\bmetal[ -]organic cages?\b", r"\bmolecular cages?\b", r"\bmolecular capsules?\b"],
+    "Coordination polymers": [r"\bcoordination polymers?\b", r"\bcoordination networks?\b"],
+    "Ionic liquids": [r"\bionic liquids?\b", r"\bdeep eutectic solvents?\b"],
+    "Organofluorine chemistry": [r"\borganofluorine\b", r"\btrifluoromethylation\b", r"\bC[ -]?F activation\b"],
+    "Main-group catalysis": [r"\bmain[ -]group catalys(?:is|t)\b", r"\bfrustrated Lewis pairs?\b", r"\bFLP\b"],
+    "Photochemistry": [r"\bphotochemistry\b", r"\bphotoinduced\b", r"\bphotochemical reaction\b"],
+    "Radiochemistry": [r"\bradiochemistry\b", r"\bradiolabell?ing\b", r"\bradioisotope labell?ing\b"],
+    "Nuclear waste separation": [r"\bnuclear waste (?:separation|reprocessing)\b", r"\bradionuclide separation\b"],
+}
 
 
 def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Extract transparent frequency-based topic terms from titles and abstracts."""
+    """Identify specific curated chemistry research themes at paper level."""
+    overall_columns = ["Topic", "Papers", "Share of retrieved papers (%)", "Title mentions"]
+    yearly_columns = ["Year", "Topic", "Papers"]
     if df.empty:
-        return pd.DataFrame(columns=["Term", "Frequency"]), pd.DataFrame(columns=["Year", "Term", "Frequency"])
-    records: list[dict[str, Any]] = []
-    for _, row in df.iterrows():
-        year = row.get("Year")
-        text = f"{row.get('Title', '')} {row.get('Abstract', '')}".lower()
-        # Keep complete hyphenated terms, but do not turn prefixes such as "sub-"
-        # into standalone pseudo-topics when punctuation is stripped.
-        tokens = re.findall(r"\b[a-z]{3,}(?:-[a-z]{2,})*\b", text)
-        tokens = [
-            token for token in tokens
-            if len(token) >= 3
-            and token not in TOPIC_STOPWORDS
-            and not token.isdigit()
-        ]
-        for token in set(tokens):
-            records.append({"Year": int(year) if pd.notna(year) else None, "Term": token, "Frequency": tokens.count(token)})
-    if not records:
-        return pd.DataFrame(columns=["Term", "Frequency"]), pd.DataFrame(columns=["Year", "Term", "Frequency"])
-    word_df = pd.DataFrame(records)
-    overall = word_df.groupby("Term", as_index=False)["Frequency"].sum().sort_values("Frequency", ascending=False).head(30)
-    yearly = word_df.dropna(subset=["Year"]).groupby(["Year", "Term"], as_index=False)["Frequency"].sum()
-    return overall.reset_index(drop=True), yearly.reset_index(drop=True)
+        return pd.DataFrame(columns=overall_columns), pd.DataFrame(columns=yearly_columns)
 
+    overall_records: list[dict[str, Any]] = []
+    yearly_records: list[dict[str, Any]] = []
+    denominator = len(df)
+
+    for topic, patterns in CHEMISTRY_TOPICS.items():
+        paper_years: list[int] = []
+        title_mentions = 0
+        for _, row in df.iterrows():
+            title = str(row.get("Title", "") or "")
+            abstract = str(row.get("Abstract", "") or "")
+            full_text = f"{title} {abstract}"
+            if any(re.search(pattern, full_text, flags=re.IGNORECASE) for pattern in patterns):
+                year_value = row.get("Year")
+                if pd.notna(year_value):
+                    paper_years.append(int(year_value))
+                if any(re.search(pattern, title, flags=re.IGNORECASE) for pattern in patterns):
+                    title_mentions += 1
+
+        if not paper_years and title_mentions == 0:
+            # Papers without a valid publication year still count in the overall total.
+            matches_without_year = sum(
+                1 for _, row in df.iterrows()
+                if any(re.search(pattern, f"{row.get('Title', '') or ''} {row.get('Abstract', '') or ''}", flags=re.IGNORECASE) for pattern in patterns)
+            )
+            if matches_without_year == 0:
+                continue
+            total_matches = matches_without_year
+        else:
+            total_matches = sum(
+                1 for _, row in df.iterrows()
+                if any(re.search(pattern, f"{row.get('Title', '') or ''} {row.get('Abstract', '') or ''}", flags=re.IGNORECASE) for pattern in patterns)
+            )
+        if total_matches == 0:
+            continue
+
+        overall_records.append({
+            "Topic": topic,
+            "Papers": total_matches,
+            "Share of retrieved papers (%)": round(total_matches / denominator * 100, 2),
+            "Title mentions": title_mentions,
+        })
+        if paper_years:
+            year_counts = pd.Series(paper_years).value_counts()
+            for year, count in year_counts.items():
+                yearly_records.append({"Year": int(year), "Topic": topic, "Papers": int(count)})
+
+    overall = pd.DataFrame(overall_records, columns=overall_columns)
+    yearly = pd.DataFrame(yearly_records, columns=yearly_columns)
+    if not overall.empty:
+        overall = overall.sort_values(["Papers", "Title mentions"], ascending=False).reset_index(drop=True)
+    if not yearly.empty:
+        yearly = yearly.sort_values(["Year", "Papers"], ascending=[True, False]).reset_index(drop=True)
+    return overall, yearly
+
+
+def get_topic_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
+    """Return papers matching one curated research theme."""
+    rows = []
+    for _, row in df.iterrows():
+        title = str(row.get("Title", "") or "")
+        abstract = str(row.get("Abstract", "") or "")
+        text = f"{title} {abstract}"
+        if any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns):
+            rows.append({
+                "Year": row.get("Year"),
+                "Title": title,
+                "Authors": row.get("Authors", ""),
+                "Journal": row.get("Journal", ""),
+                "Citation count": row.get("Citation count", 0),
+                "DOI": row.get("DOI", ""),
+                "Source link": row.get("Source link", ""),
+                "Matched in title": any(re.search(pattern, title, flags=re.IGNORECASE) for pattern in patterns),
+            })
+    return pd.DataFrame(rows)
 
 
 # Curated text patterns for reaction-family and functional-group screening.
@@ -558,25 +648,80 @@ if not df.empty:
         )
 
     with tab_topics:
-        st.subheader("Most frequent topic terms")
-        st.caption("This is a transparent, frequency-based exploration of words appearing in titles and abstracts, not an AI-generated classification. Closely related terms may appear separately (for example, catalyst and catalysis).")
+        st.subheader("Specific chemistry research themes")
+        st.caption(
+            "This analysis no longer ranks generic abstract vocabulary. It screens papers against a curated set of "
+            "specific chemistry subjects, materials, applications and specialist methods. A paper is counted once per "
+            "topic, even if the phrase appears repeatedly."
+        )
         topic_overall, topic_yearly = extract_topics(df)
         if topic_overall.empty:
-            st.info("No title or abstract text was available for topic analysis.")
+            st.info(
+                "No papers matched the current curated research-theme dictionary. This does not mean the search has "
+                "no meaningful topics: the dictionary is selective and may not yet include the terminology in your field."
+            )
         else:
-            topic_chart = px.bar(topic_overall.head(20).sort_values("Frequency"), x="Frequency", y="Term", orientation="h", title="Top 20 terms across retrieved papers")
-            topic_chart.update_layout(xaxis_title="Term frequency", yaxis_title="", height=650)
+            st.markdown("**Research themes found in this paper set**")
+            topic_chart = px.bar(
+                topic_overall.head(25).sort_values("Papers"),
+                x="Papers", y="Topic", orientation="h",
+                title="Specific research themes ranked by number of papers",
+                hover_data=["Share of retrieved papers (%)", "Title mentions"],
+            )
+            topic_chart.update_layout(
+                xaxis_title="Distinct papers matching topic", yaxis_title="",
+                height=max(600, 28 * min(25, len(topic_overall))),
+            )
             st.plotly_chart(topic_chart, use_container_width=True)
             st.dataframe(topic_overall, use_container_width=True, hide_index=True)
+
             if not topic_yearly.empty:
-                top_terms = topic_overall.head(12)["Term"].tolist()
-                yearly_top = topic_yearly[topic_yearly["Term"].isin(top_terms)]
-                yearly_chart = px.line(yearly_top, x="Year", y="Frequency", color="Term", markers=True, title="How the most frequent terms change by publication year")
-                yearly_chart.update_layout(xaxis_title="Publication year", yaxis_title="Term frequency", hovermode="x unified")
-                st.plotly_chart(yearly_chart, use_container_width=True)
-                pivot = yearly_top.pivot(index="Term", columns="Year", values="Frequency").fillna(0)
-                st.dataframe(pivot, use_container_width=True)
-            st.caption(f"Topic terms are derived from the {len(df):,} papers currently retrieved. Results may be incomplete when retrieval is capped, and word frequency is not the same as topic importance.")
+                default_topics = topic_overall.head(min(8, len(topic_overall)))["Topic"].tolist()
+                selected_topics = st.multiselect(
+                    "Research themes to compare over time",
+                    topic_overall["Topic"].tolist(),
+                    default=default_topics,
+                    key="chemistry_topic_yearly_selection",
+                )
+                if selected_topics:
+                    yearly_selected = topic_yearly[topic_yearly["Topic"].isin(selected_topics)]
+                    yearly_chart = px.line(
+                        yearly_selected, x="Year", y="Papers", color="Topic", markers=True,
+                        title="Publication activity for selected research themes",
+                    )
+                    yearly_chart.update_layout(
+                        xaxis_title="Publication year", yaxis_title="Distinct matching papers",
+                        hovermode="x unified",
+                    )
+                    st.plotly_chart(yearly_chart, use_container_width=True)
+                    yearly_pivot = yearly_selected.pivot(
+                        index="Topic", columns="Year", values="Papers"
+                    ).fillna(0).astype(int)
+                    st.dataframe(yearly_pivot, use_container_width=True)
+
+            st.markdown("**Inspect the papers behind each topic**")
+            st.caption(
+                "Expand a theme to see which retrieved papers triggered it. 'Matched in title' is a useful, "
+                "but imperfect, signal that the theme is central rather than mentioned only in the abstract."
+            )
+            for topic in topic_overall["Topic"].tolist():
+                patterns = CHEMISTRY_TOPICS[topic]
+                matches = get_topic_paper_list(df, patterns)
+                with st.expander(f"{topic} — {len(matches):,} papers", expanded=False):
+                    st.dataframe(
+                        matches.drop(columns=["DOI"]),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={"Source link": st.column_config.LinkColumn("Open paper")},
+                    )
+
+        st.warning(
+            "Scope limitation: this is a curated research-theme screen, not an unrestricted discovery model. "
+            "It deliberately excludes broad vocabulary such as synthesis, diffraction, structure and generic catalysis. "
+            "It can miss valid topics absent from the dictionary, and an abstract mention does not prove that a topic "
+            "is the paper's main contribution. The 'Matched in title' field helps assess centrality. Counts are limited "
+            "to the retrieved paper set, so retrieve all matching papers before interpreting prevalence."
+        )
 
     with tab_reactivity:
         st.subheader("Reaction-family and functional-group landscape")
