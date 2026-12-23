@@ -171,6 +171,15 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
 TOPIC_STOPWORDS = set("""a an the and or but if while with without of to in on for from by as at into over under between during through about against after before above below up down out off again further then once here there when where why how all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had do does did this that these those it its their theirs them they we our ours you your yours i me my mine he she his her who whom which what
 paper papers study studies article articles research result results
 sub pre non per via eg etc et al fig figs table tables figure figures
+sup supp supplementary supporting support supports supported
+structure structures structural structurally
+scheme schemes schematic schematically
+section sections chapter chapters
+available availability
+additional additionally
+application applications applied applying
+conclusion conclusions
+supplementary material
 using used use based novel new firstly secondly finally also however therefore thus hence moreover furthermore
 may might could would shall
 show shows showed shown demonstrate demonstrates demonstrated indicating indicates indicated
