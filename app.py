@@ -504,6 +504,41 @@ if not df.empty:
             mime="text/csv",
             key="download_csv",
         )
+        reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
+        reactivity_exports = []
+        for category, summary in [("Reaction family", reaction_counts), ("Functional group", group_counts)]:
+            if not summary.empty:
+                category_column = "Category" if category == "Reaction family" else "Functional group"
+                for _, item in summary.iterrows():
+                    reactivity_exports.append({
+                        "Analysis": category,
+                        "Category": item[category_column],
+                        "Year": "",
+                        "Papers": int(item["Papers"]),
+                        "Share of retrieved papers (%)": item["Share of retrieved papers"],
+                    })
+        for category, yearly_data in [("Reaction family", reaction_yearly), ("Functional group", group_yearly)]:
+            if not yearly_data.empty:
+                category_column = "Category" if category == "Reaction family" else "Functional group"
+                for _, item in yearly_data.iterrows():
+                    reactivity_exports.append({
+                        "Analysis": category,
+                        "Category": item[category_column],
+                        "Year": int(item["Year"]),
+                        "Papers": int(item["Papers"]),
+                        "Share of retrieved papers (%)": "",
+                    })
+        reactivity_csv = pd.DataFrame(
+            reactivity_exports,
+            columns=["Analysis", "Category", "Year", "Papers", "Share of retrieved papers (%)"],
+        ).to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            "Download reactivity analysis as CSV",
+            data=reactivity_csv,
+            file_name="chemistry_reactivity_analysis.csv",
+            mime="text/csv",
+            key="download_reactivity_csv",
+        )
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Papers")
