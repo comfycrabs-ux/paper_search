@@ -545,6 +545,137 @@ def build_reactivity_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
     ])
 
 
+
+def analyse_research_gaps(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Build cautious, paper-level research-landscape indicators from the curated dictionaries."""
+    reaction_columns = [
+        "Reaction family", "Papers", "Share of retrieved papers (%)",
+        "Recent-period share (%)", "Previous-period share (%)",
+        "Share change (percentage points)", "Activity signal",
+    ]
+    pair_columns = ["Reaction family", "Functional group", "Papers", "Share of retrieved papers (%)"]
+    citation_columns = ["Reaction family", "Papers", "Mean within-year citation percentile"]
+    if df.empty or "Year" not in df.columns:
+        return (
+            pd.DataFrame(columns=reaction_columns),
+            pd.DataFrame(columns=pair_columns),
+            pd.DataFrame(columns=citation_columns),
+        )
+
+    work = df.copy()
+    work["_year"] = pd.to_numeric(work["Year"], errors="coerce")
+    valid_years = sorted(int(y) for y in work["_year"].dropna().unique())
+    if not valid_years:
+        return (
+            pd.DataFrame(columns=reaction_columns),
+            pd.DataFrame(columns=pair_columns),
+            pd.DataFrame(columns=citation_columns),
+        )
+
+    latest_year = max(valid_years)
+    recent_start = latest_year - 4
+    previous_start = latest_year - 9
+    previous_end = latest_year - 5
+    recent_mask = work["_year"].between(recent_start, latest_year)
+    previous_mask = work["_year"].between(previous_start, previous_end)
+    recent_total = int(recent_mask.sum())
+    previous_total = int(previous_mask.sum())
+    enough_periods = (
+        work.loc[recent_mask, "_year"].nunique() >= 3
+        and work.loc[previous_mask, "_year"].nunique() >= 3
+        and recent_total >= 10 and previous_total >= 10
+    )
+
+    # Citation percentiles are calculated against papers from the same year in this result set.
+    work["_citation_percentile"] = pd.Series(index=work.index, dtype=float)
+    citations = pd.to_numeric(work.get("Citation count", pd.Series(0, index=work.index)), errors="coerce").fillna(0)
+    for year in valid_years:
+        mask = work["_year"] == year
+        work.loc[mask, "_citation_percentile"] = citations.loc[mask].rank(method="average", pct=True) * 100
+
+    reaction_matches: dict[str, list[int]] = {name: [] for name in REACTION_FAMILIES}
+    group_matches: dict[str, list[int]] = {name: [] for name in FUNCTIONAL_GROUPS}
+    pair_counts: dict[tuple[str, str], set[int]] = {}
+    for idx, row in work.iterrows():
+        paper_text = f"{row.get('Title', '') or ''} {row.get('Abstract', '') or ''}"
+        paper_reactions = [
+            name for name, patterns in REACTION_FAMILIES.items()
+            if _count_pattern_matches(paper_text, patterns)
+        ]
+        paper_groups = [
+            name for name, patterns in FUNCTIONAL_GROUPS.items()
+            if _count_pattern_matches(paper_text, patterns)
+        ]
+        for name in paper_reactions:
+            reaction_matches[name].append(idx)
+        for reaction in paper_reactions:
+            for group in paper_groups:
+                pair_counts.setdefault((reaction, group), set()).add(idx)
+
+    records = []
+    citation_records = []
+    denominator = max(len(work), 1)
+    for reaction, indices in reaction_matches.items():
+        if not indices:
+            continue
+        matched = work.loc[indices]
+        recent_count = int(matched["_year"].between(recent_start, latest_year).sum())
+        previous_count = int(matched["_year"].between(previous_start, previous_end).sum())
+        recent_share = (recent_count / recent_total * 100) if recent_total else float("nan")
+        previous_share = (previous_count / previous_total * 100) if previous_total else float("nan")
+        change = recent_share - previous_share if pd.notna(recent_share) and pd.notna(previous_share) else float("nan")
+        if not enough_periods:
+            signal = "Insufficient year coverage"
+        elif recent_share >= previous_share * 1.25 and recent_share > previous_share:
+            signal = "Growing share"
+        elif previous_share >= recent_share * 1.25 and previous_share > recent_share:
+            signal = "Falling share"
+        else:
+            signal = "Broadly stable"
+        records.append({
+            "Reaction family": reaction,
+            "Papers": len(indices),
+            "Share of retrieved papers (%)": round(len(indices) / denominator * 100, 2),
+            "Recent-period share (%)": round(recent_share, 2) if pd.notna(recent_share) else "",
+            "Previous-period share (%)": round(previous_share, 2) if pd.notna(previous_share) else "",
+            "Share change (percentage points)": round(change, 2) if pd.notna(change) else "",
+            "Activity signal": signal,
+        })
+        citation_values = matched["_citation_percentile"].dropna()
+        citation_records.append({
+            "Reaction family": reaction,
+            "Papers": len(indices),
+            "Mean within-year citation percentile": round(float(citation_values.mean()), 1) if not citation_values.empty else "",
+        })
+
+    pair_records = []
+    for (reaction, group), indices in pair_counts.items():
+        count = len(indices)
+        pair_records.append({
+            "Reaction family": reaction,
+            "Functional group": group,
+            "Papers": count,
+            "Share of retrieved papers (%)": round(count / denominator * 100, 2),
+        })
+
+    reaction_landscape = pd.DataFrame(records, columns=reaction_columns)
+    if not reaction_landscape.empty:
+        reaction_landscape = reaction_landscape.sort_values(
+            ["Share of retrieved papers (%)", "Papers"], ascending=[True, True]
+        ).reset_index(drop=True)
+    combinations = pd.DataFrame(pair_records, columns=pair_columns)
+    if not combinations.empty:
+        combinations = combinations.sort_values(
+            ["Papers", "Reaction family", "Functional group"], ascending=[True, True, True]
+        ).reset_index(drop=True)
+    citation_landscape = pd.DataFrame(citation_records, columns=citation_columns)
+    if not citation_landscape.empty:
+        citation_landscape = citation_landscape.sort_values(
+            "Mean within-year citation percentile", ascending=False
+        ).reset_index(drop=True)
+    return reaction_landscape, combinations, citation_landscape
+
+
 def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Retrieve yearly total counts from the API, independent of the papers table result cap."""
     keyword_records = []
@@ -623,7 +754,7 @@ if not df.empty:
         f"Retrieved {len(df):,} unique paper records for the papers table. "
         "The timeline uses database hit counts and is not limited by this retrieval cap."
     )
-    tab_trends, tab_topics, tab_reactivity, tab_results = st.tabs(["Publication trends", "Topic analysis", "Reactivity analysis", "Papers"])
+    tab_trends, tab_topics, tab_reactivity, tab_gaps, tab_results = st.tabs(["Publication trends", "Topic analysis", "Reactivity analysis", "Research gaps", "Papers"])
     with tab_trends:
         trend_data = st.session_state.trend_keywords
         total_by_year = st.session_state.trend_totals
@@ -788,6 +919,118 @@ if not df.empty:
                     )
 
         st.warning("Interpretation limits: this first version relies on a curated dictionary and titles/abstracts. Synonyms, unusual naming, and implicit transformations may be missed; papers can mention a reaction without studying it as their main result. Results are limited to the retrieved paper set, especially if you set a retrieval cap. Treat low counts as leads for manual investigation, not proof of a research gap.")
+
+    with tab_gaps:
+        st.subheader("Potential research opportunities")
+        st.caption(
+            "This tab looks for changes in the representation of named reaction families, "
+            "reaction–functional-group co-occurrences, and citation performance. It is a screening "
+            "tool to help prioritise reading, not an automated verdict that a research gap exists."
+        )
+        gap_reactions, gap_pairs, gap_citations = analyse_research_gaps(df)
+        if gap_reactions.empty:
+            st.info("No reaction-family matches were available for this analysis.")
+        else:
+            st.markdown("**1. Less represented reaction families**")
+            st.caption(
+                "These are the least frequent detected reaction families in the retrieved paper set. "
+                "They are leads for investigation, not proof that the wider literature has neglected them."
+            )
+            st.dataframe(
+                gap_reactions.head(15),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.markdown("**2. Areas gaining or losing share**")
+            st.caption(
+                "The comparison uses the latest five publication years against the preceding five years, "
+                "normalised by the total number of retrieved papers in each period. A signal is shown only "
+                "when both periods contain at least three represented years and ten papers."
+            )
+            if (gap_reactions["Activity signal"] != "Insufficient year coverage").any():
+                trend_view = gap_reactions[gap_reactions["Activity signal"] != "Insufficient year coverage"].copy()
+                trend_view = trend_view.sort_values("Share change (percentage points)", ascending=False)
+                st.dataframe(trend_view, use_container_width=True, hide_index=True)
+                growing = trend_view[trend_view["Activity signal"] == "Growing share"]
+                falling = trend_view[trend_view["Activity signal"] == "Falling share"]
+                left, right = st.columns(2)
+                with left:
+                    st.metric("Growing-share reaction families", len(growing))
+                    if not growing.empty:
+                        st.write(", ".join(growing["Reaction family"].tolist()))
+                with right:
+                    st.metric("Falling-share reaction families", len(falling))
+                    if not falling.empty:
+                        st.write(", ".join(falling["Reaction family"].tolist()))
+            else:
+                st.info("The retrieved publication years do not provide enough coverage for a meaningful two-period comparison.")
+
+            st.markdown("**3. Reaction–functional-group combinations**")
+            st.caption(
+                "A combination means that the same retrieved paper mentions both a reaction family and a "
+                "functional group. It does not establish that the reaction was performed on that group."
+            )
+            if gap_pairs.empty:
+                st.info("No reaction–functional-group co-occurrences were detected.")
+            else:
+                rare_pairs = gap_pairs.head(30)
+                st.dataframe(rare_pairs, use_container_width=True, hide_index=True)
+                pair_chart = px.bar(
+                    rare_pairs.head(20).sort_values("Papers"),
+                    x="Papers",
+                    y="Reaction family",
+                    color="Functional group",
+                    orientation="h",
+                    title="Less frequent detected reaction–functional-group co-occurrences",
+                    hover_data=["Share of retrieved papers (%)"],
+                )
+                pair_chart.update_layout(xaxis_title="Papers mentioning both", yaxis_title="")
+                st.plotly_chart(pair_chart, use_container_width=True)
+
+            st.markdown("**4. Citation performance by reaction family**")
+            st.caption(
+                "Mean within-year citation percentile compares each paper with other retrieved papers "
+                "from the same publication year. It is not a field-normalised citation metric."
+            )
+            st.dataframe(gap_citations, use_container_width=True, hide_index=True)
+
+            st.markdown("**5. Inspect the underlying papers**")
+            gap_choice = st.selectbox(
+                "Choose a reaction family",
+                gap_reactions["Reaction family"].tolist(),
+                key="research_gap_reaction_choice",
+            )
+            if gap_choice:
+                gap_papers = get_reactivity_paper_list(df, REACTION_FAMILIES[gap_choice])
+                st.dataframe(
+                    gap_papers.drop(columns=["DOI", "PMID"]),
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={"Source link": st.column_config.LinkColumn("Open paper")},
+                )
+
+            gap_export = pd.concat([
+                gap_reactions.assign(Analysis="Reaction family landscape"),
+                gap_pairs.assign(Analysis="Reaction–functional-group co-occurrence"),
+                gap_citations.assign(Analysis="Citation performance"),
+            ], ignore_index=True, sort=False)
+            st.download_button(
+                "Download research-gap indicators as CSV",
+                data=gap_export.to_csv(index=False).encode("utf-8-sig"),
+                file_name="chemistry_research_gap_indicators.csv",
+                mime="text/csv",
+                key="download_research_gaps_csv",
+            )
+
+        st.warning(
+            "Interpretation limits: all indicators are based on curated phrase matching in titles and abstracts "
+            "and on the retrieved paper set. Search terms, database coverage, retrieval caps, terminology changes "
+            "and incidental mentions can distort apparent patterns. A low count or uncommon co-occurrence is only "
+            "a lead for manual review; it is not evidence by itself that a topic is novel, feasible or unpublished."
+        )
+
+
     with tab_results:
         sort_papers = st.selectbox(
             "Order papers",
@@ -899,6 +1142,10 @@ if not df.empty:
             reaction_yearly.to_excel(writer, index=False, sheet_name="Reactions by year")
             group_yearly.to_excel(writer, index=False, sheet_name="Groups by year")
             reactivity_paper_exports.to_excel(writer, index=False, sheet_name="Reactivity paper lists")
+            gap_reactions, gap_pairs, gap_citations = analyse_research_gaps(df)
+            gap_reactions.to_excel(writer, index=False, sheet_name="Research gap landscape")
+            gap_pairs.to_excel(writer, index=False, sheet_name="Reaction group pairs")
+            gap_citations.to_excel(writer, index=False, sheet_name="Reaction citation signals")
         st.download_button(
             "Download results as Excel",
             data=excel_buffer.getvalue(),
