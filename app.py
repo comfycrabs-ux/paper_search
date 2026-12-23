@@ -289,6 +289,55 @@ def analyse_reactivity(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd
         yearly(yearly_groups, "Functional group"),
     )
 
+
+def get_reactivity_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
+    """Return every retrieved paper whose title or abstract matches a category."""
+    if df.empty:
+        return df.copy()
+    mask = df.apply(
+        lambda row: _count_pattern_matches(
+            f"{row.get('Title', '')} {row.get('Abstract', '')}", patterns
+        ),
+        axis=1,
+    )
+    columns = [
+        "Year", "Title", "Authors", "Journal", "Citation count",
+        "Citation signal", "DOI", "PMID", "Source link",
+    ]
+    return df.loc[mask, columns].sort_values(
+        ["Year", "Citation count"], ascending=[False, False], na_position="last"
+    ).reset_index(drop=True)
+
+
+def build_reactivity_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
+    """Build a paper-by-category export for every detected category."""
+    records: list[dict[str, Any]] = []
+    for analysis, dictionary in [
+        ("Reaction family", REACTION_FAMILIES),
+        ("Functional group", FUNCTIONAL_GROUPS),
+    ]:
+        for category, patterns in dictionary.items():
+            matches = get_reactivity_paper_list(df, patterns)
+            for _, paper in matches.iterrows():
+                records.append({
+                    "Analysis": analysis,
+                    "Category": category,
+                    "Year": int(paper["Year"]) if pd.notna(paper["Year"]) else "",
+                    "Title": paper["Title"],
+                    "Authors": paper["Authors"],
+                    "Journal": paper["Journal"],
+                    "Citation count": int(paper["Citation count"]),
+                    "Citation signal": paper["Citation signal"],
+                    "DOI": paper["DOI"],
+                    "PMID": paper["PMID"],
+                    "Source link": paper["Source link"],
+                })
+    return pd.DataFrame(records, columns=[
+        "Analysis", "Category", "Year", "Title", "Authors", "Journal",
+        "Citation count", "Citation signal", "DOI", "PMID", "Source link",
+    ])
+
+
 def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Retrieve yearly total counts from the API, independent of the papers table result cap."""
     keyword_records = []
@@ -451,6 +500,35 @@ if not df.empty:
                         group_chart_year = px.line(group_yearly[group_yearly["Functional group"].isin(selected_groups)], x="Year", y="Papers", color="Functional group", markers=True, title="Functional-group mentions by publication year")
                         group_chart_year.update_layout(xaxis_title="Publication year", yaxis_title="Papers mentioning group", hovermode="x unified")
                         st.plotly_chart(group_chart_year, use_container_width=True)
+        st.markdown("### Papers in each category")
+        st.caption("Expand any category to see the individual retrieved papers that triggered its text match. A paper can appear under more than one category.")
+        with st.expander("Reaction-family paper lists", expanded=False):
+            for category, patterns in REACTION_FAMILIES.items():
+                matches = get_reactivity_paper_list(df, patterns)
+                if not matches.empty:
+                    with st.expander(f"{category} — {len(matches):,} papers", expanded=False):
+                        st.dataframe(
+                            matches.drop(columns=["DOI", "PMID"]),
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Source link": st.column_config.LinkColumn("Open paper", display_text="Open"),
+                            },
+                        )
+        with st.expander("Functional-group paper lists", expanded=False):
+            for category, patterns in FUNCTIONAL_GROUPS.items():
+                matches = get_reactivity_paper_list(df, patterns)
+                if not matches.empty:
+                    with st.expander(f"{category} — {len(matches):,} papers", expanded=False):
+                        st.dataframe(
+                            matches.drop(columns=["DOI", "PMID"]),
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Source link": st.column_config.LinkColumn("Open paper", display_text="Open"),
+                            },
+                        )
+
         st.warning("Interpretation limits: this first version relies on a curated dictionary and titles/abstracts. Synonyms, unusual naming, and implicit transformations may be missed; papers can mention a reaction without studying it as their main result. Results are limited to the retrieved paper set, especially if you set a retrieval cap. Treat low counts as leads for manual investigation, not proof of a research gap.")
     with tab_results:
         sort_papers = st.selectbox(
@@ -528,9 +606,19 @@ if not df.empty:
                         "Papers": int(item["Papers"]),
                         "Share of retrieved papers (%)": "",
                     })
-        reactivity_csv = pd.DataFrame(
+        reactivity_summary_csv = pd.DataFrame(
             reactivity_exports,
             columns=["Analysis", "Category", "Year", "Papers", "Share of retrieved papers (%)"],
+        )
+        reactivity_paper_exports = build_reactivity_paper_exports(df)
+        # Keep category summaries and individual paper records together in one CSV.
+        reactivity_summary_csv["Record type"] = "Category summary"
+        reactivity_paper_exports["Record type"] = "Matching paper"
+        reactivity_paper_exports["Papers"] = ""
+        reactivity_paper_exports["Share of retrieved papers (%)"] = ""
+        reactivity_csv = pd.concat(
+            [reactivity_summary_csv, reactivity_paper_exports],
+            ignore_index=True, sort=False,
         ).to_csv(index=False).encode("utf-8-sig")
         st.download_button(
             "Download reactivity analysis as CSV",
@@ -552,6 +640,7 @@ if not df.empty:
             group_counts.to_excel(writer, index=False, sheet_name="Functional groups")
             reaction_yearly.to_excel(writer, index=False, sheet_name="Reactions by year")
             group_yearly.to_excel(writer, index=False, sheet_name="Groups by year")
+            reactivity_paper_exports.to_excel(writer, index=False, sheet_name="Reactivity paper lists")
         st.download_button(
             "Download results as Excel",
             data=excel_buffer.getvalue(),
