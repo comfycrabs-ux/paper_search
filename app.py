@@ -198,20 +198,20 @@ REACTION_FAMILIES = {
     "[2+2] cycloaddition": [r"\[?\s*2\s*\+\s*2\s*\]?\s*(?:cycloaddition|cycloadditions)?", r"[2+2] cycloaddition", r"photochemical\s+cycloaddition"],
     "[4+2] cycloaddition / Diels–Alder": [r"\[?\s*4\s*\+\s*2\s*\]?\s*(?:cycloaddition)?", r"diels[–-]?alder"],
     "[3+2] cycloaddition": [r"\[?\s*3\s*\+\s*2\s*\]?\s*(?:cycloaddition)?", r"1,3-dipolar cycloaddition", r"hüisgen", r"huisgen", r"azide[- ]alkyne cycloaddition", r"click reaction"],
-    "Suzuki–Miyaura coupling": [r"suzuki(?:[–-]miyaura)?"],
-    "Heck coupling": [r"\bheck(?: reaction| coupling)?\b"],
+    "Suzuki–Miyaura coupling": [r"suzuki(?:[–-]miyaura)?", r"\\bsuzuki coupling\\b", r"\\bsuzuki cross[- ]coupling\\b"],
+    "Heck coupling": [r"\bheck(?: reaction| coupling)?\b", r"\\bmizoroki[–-]?heck\\b", r"\\bheck[–-]?mizoroki\\b"],
     "Sonogashira coupling": [r"\bsonogashira\b"],
     "Negishi coupling": [r"\bnegishi\b"],
     "Stille coupling": [r"\bstille coupling\b", r"\bstille reaction\b"],
-    "Buchwald–Hartwig amination": [r"buchwald[–-]hartwig"],
+    "Buchwald–Hartwig amination": [r"buchwald[–-]hartwig", r"\\bpalladium[- ]cataly[sz]ed amination\\b", r"\\bpalladium[- ]cataly[sz]ed c[- ]n coupling\\b"],
     "Ullmann coupling": [r"\bullmann\b"],
-    "C–H functionalisation": [r"\bc[–-]?h (?:activation|functionalization|functionalisation|arylation|alkylation|amination|borylation)\b", r"direct c[–-]?h"],
-    "Olefin metathesis": [r"\b(?:olefin|alkene) metathesis\b", r"\bring[ -]closing metathesis\b", r"\bcross metathesis\b", r"\brcm\b"],
+    "C–H functionalisation": [r"\bc[–-]?h (?:activation|functionalization|functionalisation|arylation|alkylation|amination|borylation)\b", r"direct c[–-]?h", r"\\bc[–-]?h bond (?:activation|functionalization|functionalisation)\\b"],
+    "Olefin metathesis": [r"\b(?:olefin|alkene) metathesis\b", r"\bring[ -]closing metathesis\b", r"\bcross metathesis\b", r"\brcm\b", r"\\bgrubbs catalyst\\b", r"\\bschrock catalyst\\b"],
     "Hydrogenation": [r"\bhydrogenation\b", r"\benantioselective hydrogenation\b"],
     "Oxidation": [r"\boxidation\b", r"\boxidative (?:coupling|functionalization|functionalisation|cyclization|cyclisation)\b"],
     "Reduction": [r"\breduction\b", r"\breductive (?:amination|coupling|cyclization|cyclisation)\b"],
-    "Hydroboration": [r"\bhydroboration\b"],
-    "Epoxidation": [r"\bepoxidation\b", r"\bepoxidation of\b"],
+    "Hydroboration": [r"\bhydroboration\b", r"\\bborylative addition\\b"],
+    "Epoxidation": [r"\bepoxidation\b", r"\bepoxidation of\b", r"\\boxirane synthesis\\b"],
     "Cyclopropanation": [r"\bcyclopropanation\b"],
     "Amination": [r"\bamination\b", r"\bamination of\b"],
     "Borylation": [r"\bborylation\b"],
@@ -221,8 +221,34 @@ REACTION_FAMILIES = {
     "Nucleophilic substitution": [r"\bnucleophilic substitution\b", r"\bsn[12]\b"],
     "Electrophilic aromatic substitution": [r"\belectrophilic aromatic substitution\b", r"\baromatic electrophilic substitution\b"],
     "Radical functionalisation": [r"\bradical (?:addition|coupling|functionalization|functionalisation|cyclization|cyclisation)\b"],
-    "Photoredox catalysis": [r"\bphotoredox\b", r"\bvisible[ -]light (?:photocatalysis|catalysis)\b"],
+    "Photoredox catalysis": [r"\bphotoredox\b", r"\bvisible[ -]light (?:photocatalysis|catalysis)\b", r"\\bphotoinduced electron transfer\\b", r"\\bphotocatalytic (?:coupling|functionalization|functionalisation|amination|alkylation)\\b"],
     "Electrochemical transformation": [r"\belectro(?:chemical|catalytic) (?:synthesis|oxidation|reduction|coupling|amination|functionalization|functionalisation)\b", r"\belectrosynthesis\b"],
+    "Kumada coupling": [r"\\bkumada(?:[- ]?corriu)?(?:[- ]?tamao)?\\b"],
+    "Hiyama coupling": [r"\\bhiyama(?:[- ]?denmark)?\\b"],
+    "Chan–Lam coupling": [r"\\bchan[–-]?lam\\b"],
+    "Tsuji–Trost reaction": [r"\\btsuji[–-]?trost\\b"],
+    "Mitsunobu reaction": [r"\\bmitsunobu\\b"],
+    "Friedel–Crafts reaction": [r"\\bfriedel[–-]?crafts\\b"],
+    "Grignard reaction": [r"\\bgrignard(?: reagent| reaction)?\\b"],
+    "Wittig reaction": [r"\\bwittig(?: reaction| olefination)?\\b"],
+    "Horner–Wadsworth–Emmons reaction": [r"\\bhorner[–-]?wadsworth[–-]?emmons\\b", r"\\bhwe reaction\\b"],
+    "Michael addition": [r"\\bmichael addition\\b", r"\\bconjugate addition\\b"],
+    "Mannich reaction": [r"\\bmannich reaction\\b"],
+    "Aldol reaction": [r"\\baldol(?: condensation| reaction| addition)?\\b"],
+    "Mukaiyama aldol reaction": [r"\\bmukaiyama aldol\\b"],
+    "Pauson–Khand reaction": [r"\\bpauson[–-]?khand\\b"],
+    "Nazarov cyclisation": [r"\\bnazarov cycli[sz]ation\\b"],
+    "Sharpless asymmetric epoxidation": [r"\\bsharpless asymmetric epoxidation\\b"],
+    "Sharpless dihydroxylation": [r"\\bsharpless (?:asymmetric )?dihydroxylation\\b"],
+    "Wacker oxidation": [r"\\bwacker oxidation\\b"],
+    "Baeyer–Villiger oxidation": [r"\\bbaeyer[–-]?villiger\\b"],
+    "Appel reaction": [r"\\bappel reaction\\b"],
+    "Swern oxidation": [r"\\bswern oxidation\\b"],
+    "Dess–Martin oxidation": [r"\\bdess[–-]?martin\\b"],
+    "Curtius rearrangement": [r"\\bcurtius rearrangement\\b"],
+    "Beckmann rearrangement": [r"\\bbeckmann rearrangement\\b"],
+    "Sandmeyer reaction": [r"\\bsandmeyer reaction\\b"],
+    "Click chemistry": [r"\\bclick chemistry\\b", r"\\bcopper[- ]cataly[sz]ed azide[- ]alkyne\\b"],
 }
 
 FUNCTIONAL_GROUPS = {
@@ -290,21 +316,67 @@ def analyse_reactivity(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd
     )
 
 
+def find_reactivity_evidence(text: str, patterns: list[str], max_evidence: int = 5) -> tuple[list[str], list[str]]:
+    """Return exact matched phrases and short surrounding excerpts for transparency."""
+    matched_phrases: list[str] = []
+    snippets: list[str] = []
+    seen_phrases: set[str] = set()
+    seen_snippets: set[str] = set()
+    for pattern in patterns:
+        try:
+            matches = re.finditer(pattern, text, flags=re.IGNORECASE)
+            for match in matches:
+                phrase = re.sub(r"\\s+", " ", match.group(0)).strip()
+                if phrase and phrase.casefold() not in seen_phrases:
+                    seen_phrases.add(phrase.casefold())
+                    matched_phrases.append(phrase)
+                start = max(0, match.start() - 85)
+                end = min(len(text), match.end() + 85)
+                snippet = re.sub(r"\\s+", " ", text[start:end]).strip()
+                if start:
+                    snippet = "…" + snippet
+                if end < len(text):
+                    snippet += "…"
+                if snippet and snippet.casefold() not in seen_snippets:
+                    seen_snippets.add(snippet.casefold())
+                    snippets.append(snippet)
+                if len(snippets) >= max_evidence:
+                    return matched_phrases, snippets
+        except re.error:
+            continue
+    return matched_phrases, snippets
+
+
 def get_reactivity_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
-    """Return every retrieved paper whose title or abstract matches a category."""
-    if df.empty:
-        return df.copy()
-    mask = df.apply(
-        lambda row: _count_pattern_matches(
-            f"{row.get('Title', '')} {row.get('Abstract', '')}", patterns
-        ),
-        axis=1,
-    )
+    """Return matched papers together with the text evidence that triggered each match."""
     columns = [
-        "Year", "Title", "Authors", "Journal", "Citation count",
-        "Citation signal", "DOI", "PMID", "Source link",
+        "Year", "Title", "Authors", "Journal", "Citation count", "Citation signal",
+        "Matched phrase(s)", "Evidence snippet(s)", "DOI", "PMID", "Source link",
     ]
-    return df.loc[mask, columns].sort_values(
+    if df.empty:
+        return pd.DataFrame(columns=columns)
+    records: list[dict[str, Any]] = []
+    for _, row in df.iterrows():
+        title = str(row.get("Title", "") or "")
+        abstract = str(row.get("Abstract", "") or "")
+        phrases, snippets = find_reactivity_evidence(f"TITLE: {title} ABSTRACT: {abstract}", patterns)
+        if phrases:
+            records.append({
+                "Year": row.get("Year", ""),
+                "Title": title,
+                "Authors": row.get("Authors", ""),
+                "Journal": row.get("Journal", ""),
+                "Citation count": row.get("Citation count", 0),
+                "Citation signal": row.get("Citation signal", ""),
+                "Matched phrase(s)": "; ".join(phrases),
+                "Evidence snippet(s)": " || ".join(snippets),
+                "DOI": row.get("DOI", ""),
+                "PMID": row.get("PMID", ""),
+                "Source link": row.get("Source link", ""),
+            })
+    if not records:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(records, columns=columns).sort_values(
         ["Year", "Citation count"], ascending=[False, False], na_position="last"
     ).reset_index(drop=True)
 
@@ -328,13 +400,16 @@ def build_reactivity_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
                     "Journal": paper["Journal"],
                     "Citation count": int(paper["Citation count"]),
                     "Citation signal": paper["Citation signal"],
+                    "Matched phrase(s)": paper["Matched phrase(s)"],
+                    "Evidence snippet(s)": paper["Evidence snippet(s)"],
                     "DOI": paper["DOI"],
                     "PMID": paper["PMID"],
                     "Source link": paper["Source link"],
                 })
     return pd.DataFrame(records, columns=[
         "Analysis", "Category", "Year", "Title", "Authors", "Journal",
-        "Citation count", "Citation signal", "DOI", "PMID", "Source link",
+        "Citation count", "Citation signal", "Matched phrase(s)", "Evidence snippet(s)",
+        "DOI", "PMID", "Source link",
     ])
 
 
@@ -463,7 +538,7 @@ if not df.empty:
 
     with tab_reactivity:
         st.subheader("Reaction-family and functional-group landscape")
-        st.caption("A transparent text-screening tool: it counts papers whose titles or abstracts mention curated reaction names or functional-group terms. It does not infer reaction mechanisms or inspect molecular structures.")
+        st.caption("A transparent text-screening tool: it recognises curated reaction names, synonyms and abbreviations alongside functional-group terms. Expand a paper to inspect the exact matched phrase and surrounding text. It does not infer reaction mechanisms or inspect molecular structures.")
         reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
         if reaction_counts.empty and group_counts.empty:
             st.info("No reaction-family or functional-group mentions were detected in the retrieved titles and abstracts.")
@@ -501,7 +576,7 @@ if not df.empty:
                         group_chart_year.update_layout(xaxis_title="Publication year", yaxis_title="Papers mentioning group", hovermode="x unified")
                         st.plotly_chart(group_chart_year, use_container_width=True)
         st.markdown("### Papers in each category")
-        st.caption("Expand any category to see the individual retrieved papers that triggered its text match. A paper can appear under more than one category.")
+        st.caption("Expand any category to see the individual retrieved papers, the exact phrase(s) that triggered the match, and a short surrounding-text excerpt. A paper can appear under more than one category. Use the evidence to judge whether a match is relevant or incidental.")
         st.markdown("**Reaction families — expand a category to see its papers**")
         for category, patterns in REACTION_FAMILIES.items():
             matches = get_reactivity_paper_list(df, patterns)
