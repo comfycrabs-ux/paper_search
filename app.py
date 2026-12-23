@@ -166,6 +166,30 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
     return df
 
 
+TOPIC_STOPWORDS = set("""a an the and or but if while with without of to in on for from by as at into over under between during through about against after before above below up down out off again further then once here there when where why how all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had do does did this that these those it its their theirs them they we our ours you your yours i me my mine he she his her who whom which what paper papers study studies article articles research result results""".split())
+
+
+def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Extract transparent frequency-based topic terms from titles and abstracts."""
+    if df.empty:
+        return pd.DataFrame(columns=["Term", "Frequency"]), pd.DataFrame(columns=["Year", "Term", "Frequency"])
+    records: list[dict[str, Any]] = []
+    for _, row in df.iterrows():
+        year = row.get("Year")
+        text = f"{row.get('Title', '')} {row.get('Abstract', '')}".lower()
+        tokens = re.findall(r"[a-z][a-z-]{2,}", text)
+        tokens = [token.strip("-") for token in tokens]
+        tokens = [token for token in tokens if len(token) >= 3 and token not in TOPIC_STOPWORDS and not token.isdigit()]
+        for token in set(tokens):
+            records.append({"Year": int(year) if pd.notna(year) else None, "Term": token, "Frequency": tokens.count(token)})
+    if not records:
+        return pd.DataFrame(columns=["Term", "Frequency"]), pd.DataFrame(columns=["Year", "Term", "Frequency"])
+    word_df = pd.DataFrame(records)
+    overall = word_df.groupby("Term", as_index=False)["Frequency"].sum().sort_values("Frequency", ascending=False).head(30)
+    yearly = word_df.dropna(subset=["Year"]).groupby(["Year", "Term"], as_index=False)["Frequency"].sum()
+    return overall.reset_index(drop=True), yearly.reset_index(drop=True)
+
+
 def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Retrieve yearly total counts from the API, independent of the papers table result cap."""
     keyword_records = []
@@ -244,7 +268,7 @@ if not df.empty:
         f"Retrieved {len(df):,} unique paper records for the papers table. "
         "The timeline uses database hit counts and is not limited by this retrieval cap."
     )
-    tab_trends, tab_results = st.tabs(["Publication trends", "Papers"])
+    tab_trends, tab_topics, tab_results = st.tabs(["Publication trends", "Topic analysis", "Papers"])
     with tab_trends:
         trend_data = st.session_state.trend_keywords
         total_by_year = st.session_state.trend_totals
@@ -267,6 +291,27 @@ if not df.empty:
             "These annual counts come from Europe PMC's total hitCount for each year, independently of the capped paper list. "
             "Keyword lines may overlap because a paper can match multiple terms. Europe PMC coverage varies by journal and publication type."
         )
+
+    with tab_topics:
+        st.subheader("Most frequent topic terms")
+        st.caption("This is a transparent, frequency-based exploration of words appearing in titles and abstracts, not an AI-generated classification. Closely related terms may appear separately (for example, catalyst and catalysis).")
+        topic_overall, topic_yearly = extract_topics(df)
+        if topic_overall.empty:
+            st.info("No title or abstract text was available for topic analysis.")
+        else:
+            topic_chart = px.bar(topic_overall.head(20).sort_values("Frequency"), x="Frequency", y="Term", orientation="h", title="Top 20 terms across retrieved papers")
+            topic_chart.update_layout(xaxis_title="Term frequency", yaxis_title="", height=650)
+            st.plotly_chart(topic_chart, use_container_width=True)
+            st.dataframe(topic_overall, use_container_width=True, hide_index=True)
+            if not topic_yearly.empty:
+                top_terms = topic_overall.head(12)["Term"].tolist()
+                yearly_top = topic_yearly[topic_yearly["Term"].isin(top_terms)]
+                yearly_chart = px.line(yearly_top, x="Year", y="Frequency", color="Term", markers=True, title="How the most frequent terms change by publication year")
+                yearly_chart.update_layout(xaxis_title="Publication year", yaxis_title="Term frequency", hovermode="x unified")
+                st.plotly_chart(yearly_chart, use_container_width=True)
+                pivot = yearly_top.pivot(index="Term", columns="Year", values="Frequency").fillna(0)
+                st.dataframe(pivot, use_container_width=True)
+            st.caption(f"Topic terms are derived from the {len(df):,} papers currently retrieved. Results may be incomplete when retrieval is capped, and word frequency is not the same as topic importance.")
     with tab_results:
         sort_papers = st.selectbox(
             "Order papers",
@@ -324,6 +369,9 @@ if not df.empty:
             df.to_excel(writer, index=False, sheet_name="Papers")
             st.session_state.trend_keywords.to_excel(writer, index=False, sheet_name="Keyword trends")
             st.session_state.trend_totals.to_excel(writer, index=False, sheet_name="Combined yearly counts")
+            topic_overall, topic_yearly = extract_topics(df)
+            topic_overall.to_excel(writer, index=False, sheet_name="Topic terms")
+            topic_yearly.to_excel(writer, index=False, sheet_name="Topic terms by year")
         st.download_button(
             "Download results as Excel",
             data=excel_buffer.getvalue(),
