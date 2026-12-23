@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import io
+import re
+import time
+from datetime import date
+from typing import Any
+
+import pandas as pd
+import plotly.express as px
+import requests
+import streamlit as st
+
+API_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+PAGE_SIZE = 1000
+REQUEST_TIMEOUT = 30
+
+st.set_page_config(page_title="Chemistry Paper Search", page_icon="⚗️", layout="wide")
+
+st.title("⚗️ Chemistry Paper Search")
+st.caption("Search scholarly article titles and abstracts, then explore publication frequency over time.")
+
+with st.sidebar:
+    st.header("Search")
+    keywords_raw = st.text_area(
+        "Keywords or phrases (one per line)",
+        value="catalysis\nphotocatalysis",
+        help='Use one keyword or phrase per line. Phrases can be written in quotation marks.',
+    )
+    logic = st.radio("Combine terms", ["Any term (OR)", "All terms (AND)"], horizontal=False)
+    year_now = date.today().year
+    year_range = st.slider("Publication years", 1900, year_now, (2000, year_now))
+    max_results = st.select_slider("Maximum papers to retrieve", options=[100, 250, 500, 1000, 2000, 5000], value=1000)
+    include_preprints = st.checkbox("Include preprints", value=False)
+    search_button = st.button("Search papers", type="primary", use_container_width=True)
+
+def clean_terms(raw: str) -> list[str]:
+    terms = []
+    for line in raw.splitlines():
+        term = line.strip()
+        if term:
+            if len(term) >= 2 and term[0] == '"' and term[-1] == '"':
+                term = term[1:-1].strip()
+            if term and term not in terms:
+                terms.append(term)
+    return terms
+
+def quote_term(term: str) -> str:
+    # Europe PMC query syntax; escape embedded quote marks.
+    safe = term.replace('"', r'\"')
+    return f'TITLE_ABS:"{safe}"'
+
+def build_query(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> str:
+    joined = (" OR " if logic.startswith("Any") else " AND ").join(quote_term(t) for t in terms)
+    query = f"({joined}) AND FIRST_PDATE:[{years[0]}-01-01 TO {years[1]}-12-31]"
+    if not include_preprints:
+        query += " AND NOT PREPRINT:y"
+    return query
+
+def fetch_papers(query: str, limit: int) -> list[dict[str, Any]]:
+    papers: list[dict[str, Any]] = []
+    cursor = "*"
+    while len(papers) < limit:
+        page_size = min(PAGE_SIZE, limit - len(papers))
+        response = requests.get(
+            API_URL,
+            params={"query": query, "format": "json", "pageSize": page_size, "cursorMark": cursor, "resultType": "core"},
+            timeout=REQUEST_TIMEOUT,
+            headers={"User-Agent": "ChemistryPaperSearch/1.0 (academic research)"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        batch = payload.get("resultList", {}).get("result", [])
+        if not batch:
+            break
+        papers.extend(batch)
+        next_cursor = payload.get("nextCursorMark")
+        if not next_cursor or next_cursor == cursor or len(batch) < page_size:
+            break
+        cursor = next_cursor
+        time.sleep(0.15)
+    return papers[:limit]
+
+def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
+    rows = []
+    for p in papers:
+        doi = p.get("doi", "")
+        pmid = p.get("pmid", "")
+        pmcid = p.get("pmcid", "")
+        link = f"https://doi.org/{doi}" if doi else (
+            f"https://europepmc.org/article/MED/{pmid}" if pmid else
+            f"https://europepmc.org/article/PMC/{pmcid}" if pmcid else ""
+        )
+        rows.append({
+            "Year": p.get("pubYear") or "",
+            "Title": re.sub(r"\s+", " ", p.get("title") or "").strip(),
+            "Abstract": re.sub(r"\s+", " ", p.get("abstractText") or "").strip(),
+            "Authors": p.get("authorString") or "",
+            "Journal": p.get("journalTitle") or "",
+            "DOI": doi,
+            "PMID": pmid,
+            "PMCID": pmcid,
+            "Source link": link,
+            "Publication type": p.get("pubType") or "",
+        })
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = df.drop_duplicates(subset=["DOI", "Title"], keep="first")
+        df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype("Int64")
+        df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
+    return df
+
+def term_counts(df: pd.DataFrame, terms: list[str]) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(columns=["Year", "Keyword", "Paper count"])
+    records = []
+    for term in terms:
+        pattern = re.escape(term)
+        mask = (df["Title"].fillna("").str.contains(pattern, case=False, regex=True) |
+                df["Abstract"].fillna("").str.contains(pattern, case=False, regex=True))
+        counts = df.loc[mask & df["Year"].notna()].groupby("Year").size()
+        for year, count in counts.items():
+            records.append({"Year": int(year), "Keyword": term, "Paper count": int(count)})
+    return pd.DataFrame(records)
+
+if "papers_df" not in st.session_state:
+    st.session_state.papers_df = pd.DataFrame()
+    st.session_state.search_terms = []
+    st.session_state.search_query = ""
+
+if search_button:
+    terms = clean_terms(keywords_raw)
+    if not terms:
+        st.warning("Please enter at least one keyword or phrase.")
+    else:
+        query = build_query(terms, logic, year_range, include_preprints)
+        with st.spinner("Searching Europe PMC and retrieving article metadata…"):
+            try:
+                results = fetch_papers(query, int(max_results))
+                st.session_state.papers_df = normalize(results)
+                st.session_state.search_terms = terms
+                st.session_state.search_query = query
+                st.session_state.retrieved_count = len(results)
+            except requests.RequestException as exc:
+                st.error(f"Could not reach Europe PMC: {exc}")
+            except (ValueError, KeyError) as exc:
+                st.error(f"The response could not be processed: {exc}")
+
+df = st.session_state.papers_df
+if not df.empty:
+    st.success(f"Retrieved {len(df):,} unique papers. Results are limited to the maximum you selected.")
+    tab_trends, tab_results, tab_export = st.tabs(["Publication trends", "Papers", "Export"])
+    with tab_trends:
+        trend_data = term_counts(df, st.session_state.search_terms)
+        if trend_data.empty:
+            st.info("No year-tagged results were available to chart.")
+        else:
+            chart = px.line(
+                trend_data, x="Year", y="Paper count", color="Keyword", markers=True,
+                title="Matching papers per publication year",
+            )
+            chart.update_layout(xaxis_title="Publication year", yaxis_title="Number of retrieved papers", hovermode="x unified")
+            st.plotly_chart(chart, use_container_width=True)
+            total_by_year = df[df["Year"].notna()].groupby("Year").size().rename("Papers").reset_index()
+            bar = px.bar(total_by_year, x="Year", y="Papers", title="All retrieved papers per year")
+            st.plotly_chart(bar, use_container_width=True)
+        st.caption("Counts reflect the retrieved result set, not necessarily the complete contents of every journal database. Keyword curves count papers where the term appears in the title or abstract.")
+    with tab_results:
+        search_in = st.text_input("Filter displayed papers by title, abstract, author, or journal")
+        shown = df
+        if search_in.strip():
+            needle = search_in.strip()
+            searchable = df[["Title", "Abstract", "Authors", "Journal"]].fillna("").astype(str).agg(" ".join, axis=1)
+            shown = df[searchable.str.contains(re.escape(needle), case=False, regex=True)]
+        st.dataframe(shown.drop(columns=["Abstract"]), use_container_width=True, hide_index=True, column_config={"Source link": st.column_config.LinkColumn("Source link")})
+        with st.expander("View abstracts"):
+            for _, row in shown.iterrows():
+                st.markdown(f"**{row['Title']}**")
+                st.write(row["Abstract"] or "Abstract not supplied by the source.")
+                if row["Source link"]:
+                    st.link_button("Open paper record", row["Source link"])
+                st.divider()
+    with tab_export:
+        csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button("Download results as CSV", data=csv_bytes, file_name="chemistry_paper_search.csv", mime="text/csv")
+        excel_buffer = io.BytesIO()
+        with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name="Papers")
+            term_counts(df, st.session_state.search_terms).to_excel(writer, index=False, sheet_name="Keyword trends")
+        st.download_button("Download results as Excel", data=excel_buffer.getvalue(), file_name="chemistry_paper_search.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.markdown("**Search query used**")
+        st.code(st.session_state.search_query)
+else:
+    st.info("Enter keywords in the sidebar and select **Search papers** to begin.")
+
+st.divider()
+st.caption("Data source: Europe PMC. This first version searches article titles and abstracts through a public API; it does not sign in to university database websites or retrieve paywalled full text.")
