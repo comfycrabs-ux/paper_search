@@ -54,7 +54,7 @@ def quote_term(term: str) -> str:
 
 def build_query(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> str:
     joined = (" OR " if logic.startswith("Any") else " AND ").join(quote_term(t) for t in terms)
-    query = f"({joined}) AND FIRST_PDATE:[{years[0]}-01-01 TO {years[1]}-12-31]"
+    query = f"({joined}) AND PUB_YEAR:[{years[0]} TO {years[1]}]"
     if not include_preprints:
         query += " AND NOT PREPRINT:y"
     return query
@@ -67,7 +67,14 @@ def fetch_papers(query: str, limit: int) -> list[dict[str, Any]]:
         page_size = min(PAGE_SIZE, limit - len(papers))
         response = requests.get(
             API_URL,
-            params={"query": query, "format": "json", "pageSize": page_size, "cursorMark": cursor, "resultType": "core"},
+            params={
+                "query": query,
+                "format": "json",
+                "pageSize": page_size,
+                "cursorMark": cursor,
+                "resultType": "core",
+                "sort": "PUB_YEAR desc",
+            },
             timeout=REQUEST_TIMEOUT,
             headers={"User-Agent": "ChemistryPaperSearch/1.0 (academic research)"},
         )
@@ -96,8 +103,7 @@ def get_year_hit_count(base_query: str, year: int) -> int:
         headers={"User-Agent": "ChemistryPaperSearch/1.0 (academic research)"},
     )
     response.raise_for_status()
-    payload = response.json()
-    return int(payload.get("hitCount", 0))
+    return int(response.json().get("hitCount", 0))
 
 
 def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
@@ -112,8 +118,8 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
         )
         rows.append({
             "Year": p.get("pubYear") or "",
-            "Title": re.sub(r"\\s+", " ", p.get("title") or "").strip(),
-            "Abstract": re.sub(r"\\s+", " ", p.get("abstractText") or "").strip(),
+            "Title": re.sub(r"\s+", " ", p.get("title") or "").strip(),
+            "Abstract": re.sub(r"\s+", " ", p.get("abstractText") or "").strip(),
             "Authors": p.get("authorString") or "",
             "Journal": p.get("journalTitle") or "",
             "DOI": doi,
@@ -128,22 +134,6 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
         df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype("Int64")
         df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
     return df
-
-
-def term_counts_from_retrieved_papers(df: pd.DataFrame, terms: list[str]) -> pd.DataFrame:
-    if df.empty:
-        return pd.DataFrame(columns=["Year", "Keyword", "Paper count"])
-    records = []
-    for term in terms:
-        pattern = re.escape(term)
-        mask = (
-            df["Title"].fillna("").str.contains(pattern, case=False, regex=True)
-            | df["Abstract"].fillna("").str.contains(pattern, case=False, regex=True)
-        )
-        counts = df.loc[mask & df["Year"].notna()].groupby("Year").size()
-        for year, count in counts.items():
-            records.append({"Year": int(year), "Keyword": term, "Paper count": int(count)})
-    return pd.DataFrame(records)
 
 
 def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -187,6 +177,7 @@ if "papers_df" not in st.session_state:
     st.session_state.search_query = ""
     st.session_state.trend_keywords = pd.DataFrame()
     st.session_state.trend_totals = pd.DataFrame()
+    st.session_state.retrieved_count = 0
 
 if search_button:
     terms = clean_terms(keywords_raw)
@@ -211,8 +202,11 @@ if search_button:
 
 df = st.session_state.papers_df
 if not df.empty:
-    st.success(f"Retrieved {len(df):,} unique paper records for the papers table. The timeline uses database hit counts and is not limited by this retrieval cap.")
-    tab_trends, tab_results, tab_export = st.tabs(["Publication trends", "Papers", "Export"])
+    st.success(
+        f"Retrieved {len(df):,} unique paper records for the papers table. "
+        "The timeline uses database hit counts and is not limited by this retrieval cap."
+    )
+    tab_trends, tab_results = st.tabs(["Publication trends", "Papers"])
     with tab_trends:
         trend_data = st.session_state.trend_keywords
         total_by_year = st.session_state.trend_totals
@@ -231,7 +225,10 @@ if not df.empty:
             bar = px.bar(total_by_year, x="Year", y="Papers", title="All papers matching the combined search per year")
             bar.update_layout(xaxis_title="Publication year", yaxis_title="Matching database records", xaxis=dict(dtick=5, tickformat="d"))
             st.plotly_chart(bar, use_container_width=True)
-        st.caption("These annual counts come from Europe PMC's total hitCount for each year, independently of the capped paper list. Keyword lines may overlap because a paper can match multiple terms. Europe PMC coverage varies by journal and publication type.")
+        st.caption(
+            "These annual counts come from Europe PMC's total hitCount for each year, independently of the capped paper list. "
+            "Keyword lines may overlap because a paper can match multiple terms. Europe PMC coverage varies by journal and publication type."
+        )
     with tab_results:
         search_in = st.text_input("Filter displayed papers by title, abstract, author, or journal")
         shown = df
@@ -239,27 +236,52 @@ if not df.empty:
             needle = search_in.strip()
             searchable = df[["Title", "Abstract", "Authors", "Journal"]].fillna("").astype(str).agg(" ".join, axis=1)
             shown = df[searchable.str.contains(re.escape(needle), case=False, regex=True)]
-        st.dataframe(shown.drop(columns=["Abstract"]), use_container_width=True, hide_index=True, column_config={"Source link": st.column_config.LinkColumn("Source link")})
-        with st.expander("View abstracts"):
+        st.dataframe(
+            shown.drop(columns=["Abstract"]),
+            use_container_width=True,
+            hide_index=True,
+            column_config={"Source link": st.column_config.LinkColumn("Source link")},
+        )
+        st.subheader(f"Abstracts ({len(shown):,} records shown)")
+        with st.container(height=650):
             for _, row in shown.iterrows():
-                st.markdown(f"**{row['Title']}**")
+                st.markdown(f"**{row['Year']} — {row['Title']}**")
                 st.write(row["Abstract"] or "Abstract not supplied by the source.")
                 if row["Source link"]:
                     st.link_button("Open paper record", row["Source link"])
                 st.divider()
-    with tab_export:
+
+    st.subheader("Export search results")
+    st.caption("Download buttons are displayed here directly, below the results, so they are not hidden in a separate tab.")
+    try:
         csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
-        st.download_button("Download results as CSV", data=csv_bytes, file_name="chemistry_paper_search.csv", mime="text/csv")
+        st.download_button(
+            "Download results as CSV",
+            data=csv_bytes,
+            file_name="chemistry_paper_search.csv",
+            mime="text/csv",
+            key="download_csv",
+        )
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Papers")
             st.session_state.trend_keywords.to_excel(writer, index=False, sheet_name="Keyword trends")
             st.session_state.trend_totals.to_excel(writer, index=False, sheet_name="Combined yearly counts")
-        st.download_button("Download results as Excel", data=excel_buffer.getvalue(), file_name="chemistry_paper_search.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        st.markdown("**Search query used**")
-        st.code(st.session_state.search_query)
+        st.download_button(
+            "Download results as Excel",
+            data=excel_buffer.getvalue(),
+            file_name="chemistry_paper_search.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_excel",
+        )
+    except Exception as exc:
+        st.error(f"Could not prepare the export files: {exc}")
+        st.info("The error above should identify whether CSV or Excel generation failed.")
+
+    st.markdown("**Search query used**")
+    st.code(st.session_state.search_query)
 else:
     st.info("Enter keywords in the sidebar and select **Search papers** to begin.")
 
 st.divider()
-st.caption("Data source: Europe PMC. This first version searches article titles and abstracts through a public API; it does not sign in to university database websites or retrieve paywalled full text.")
+st.caption("Data source: Europe PMC. This app searches article titles and abstracts through a public API; it does not sign in to university database websites or retrieve paywalled full text.")
