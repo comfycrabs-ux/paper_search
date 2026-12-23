@@ -502,32 +502,28 @@ if not df.empty:
                         st.plotly_chart(group_chart_year, use_container_width=True)
         st.markdown("### Papers in each category")
         st.caption("Expand any category to see the individual retrieved papers that triggered its text match. A paper can appear under more than one category.")
-        with st.expander("Reaction-family paper lists", expanded=False):
-            for category, patterns in REACTION_FAMILIES.items():
-                matches = get_reactivity_paper_list(df, patterns)
-                if not matches.empty:
-                    with st.expander(f"{category} — {len(matches):,} papers", expanded=False):
-                        st.dataframe(
-                            matches.drop(columns=["DOI", "PMID"]),
-                            use_container_width=True,
-                            hide_index=True,
-                            column_config={
-                                "Source link": st.column_config.LinkColumn("Open paper", display_text="Open"),
-                            },
-                        )
-        with st.expander("Functional-group paper lists", expanded=False):
-            for category, patterns in FUNCTIONAL_GROUPS.items():
-                matches = get_reactivity_paper_list(df, patterns)
-                if not matches.empty:
-                    with st.expander(f"{category} — {len(matches):,} papers", expanded=False):
-                        st.dataframe(
-                            matches.drop(columns=["DOI", "PMID"]),
-                            use_container_width=True,
-                            hide_index=True,
-                            column_config={
-                                "Source link": st.column_config.LinkColumn("Open paper", display_text="Open"),
-                            },
-                        )
+        st.markdown("**Reaction families — expand a category to see its papers**")
+        for category, patterns in REACTION_FAMILIES.items():
+            matches = get_reactivity_paper_list(df, patterns)
+            if not matches.empty:
+                with st.expander(f"{category} — {len(matches):,} papers", expanded=False):
+                    st.dataframe(
+                        matches.drop(columns=["DOI", "PMID"]),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={"Source link": st.column_config.LinkColumn("Open paper")},
+                    )
+        st.markdown("**Functional groups — expand a category to see its papers**")
+        for category, patterns in FUNCTIONAL_GROUPS.items():
+            matches = get_reactivity_paper_list(df, patterns)
+            if not matches.empty:
+                with st.expander(f"{category} — {len(matches):,} papers", expanded=False):
+                    st.dataframe(
+                        matches.drop(columns=["DOI", "PMID"]),
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={"Source link": st.column_config.LinkColumn("Open paper")},
+                    )
 
         st.warning("Interpretation limits: this first version relies on a curated dictionary and titles/abstracts. Synonyms, unusual naming, and implicit transformations may be missed; papers can mention a reaction without studying it as their main result. Results are limited to the retrieved paper set, especially if you set a retrieval cap. Treat low counts as leads for manual investigation, not proof of a research gap.")
     with tab_results:
