@@ -166,7 +166,34 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
     return df
 
 
-TOPIC_STOPWORDS = set("""a an the and or but if while with without of to in on for from by as at into over under between during through about against after before above below up down out off again further then once here there when where why how all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had do does did this that these those it its their theirs them they we our ours you your yours i me my mine he she his her who whom which what paper papers study studies article articles research result results""".split())
+# General academic and publishing language that is common in abstracts but rarely identifies a chemistry topic.
+# Keep this list deliberately separate from the reaction/functional-group dictionaries below.
+TOPIC_STOPWORDS = set("""a an the and or but if while with without of to in on for from by as at into over under between during through about against after before above below up down out off again further then once here there when where why how all any both each few more most other some such no nor not only own same so than too very can will just should now is are was were be been being have has had do does did this that these those it its their theirs them they we our ours you your yours i me my mine he she his her who whom which what
+paper papers study studies article articles research result results
+sub pre non per via eg etc et al fig figs table tables figure figures
+using used use based novel new firstly secondly finally also however therefore thus hence moreover furthermore
+may might could would shall
+show shows showed shown demonstrate demonstrates demonstrated indicating indicates indicated
+report reports reported reporting present presents presented
+obtain obtains obtained obtaining found find findings observed observes observed
+include includes included including exclude excludes excluded
+provide provides provided providing
+perform performs performed performing carry carried conduct conducted
+method methods approach approaches technique techniques strategy strategies procedure procedures
+analysis analyses analytical evaluation evaluations
+effect effects influence influences influenced role roles impact impacts
+property properties characteristic characteristics behaviour behavior
+different various several many much more less higher lower high low large small
+good better best poor significant significantly considerable considerably
+possible possibly potential potentially effective effectively efficient efficiently
+important interesting particular particularly specific specifically general generally
+increase increases increased increasing decrease decreases decreased decreasing
+respectively approximately nearly almost around
+first second third fourth
+corresponding associated related relevant similar
+order orders
+well further
+""".split())
 
 
 def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -177,9 +204,16 @@ def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     for _, row in df.iterrows():
         year = row.get("Year")
         text = f"{row.get('Title', '')} {row.get('Abstract', '')}".lower()
-        tokens = re.findall(r"[a-z][a-z-]{2,}", text)
-        tokens = [token.strip("-") for token in tokens]
-        tokens = [token for token in tokens if len(token) >= 3 and token not in TOPIC_STOPWORDS and not token.isdigit()]
+        # Keep complete hyphenated terms, but do not turn prefixes such as "sub-"
+        # into standalone pseudo-topics when punctuation is stripped.
+        tokens = re.findall(r"\b[a-z]{3,}(?:-[a-z]{2,})*\b", text)
+        tokens = [
+            token for token in tokens
+            if len(token) >= 3
+            and token not in TOPIC_STOPWORDS
+            and not token.isdigit()
+            and not token.startswith(("sub-", "pre-", "non-"))
+        ]
         for token in set(tokens):
             records.append({"Year": int(year) if pd.notna(year) else None, "Term": token, "Frequency": tokens.count(token)})
     if not records:
