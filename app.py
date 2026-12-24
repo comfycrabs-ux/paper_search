@@ -429,6 +429,7 @@ CHEMISTRY_TOPICS = {
 }
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Identify specific curated chemistry research themes at paper level."""
     overall_columns = ["Topic", "Papers", "Share of retrieved papers (%)", "Title mentions"]
@@ -491,6 +492,7 @@ def extract_topics(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     return overall, yearly
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def get_topic_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
     """Return papers matching one curated research theme."""
     rows = []
@@ -512,6 +514,7 @@ def get_topic_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def build_topic_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
     """Build one record per paper-topic match, retaining DOI and source URL."""
     records = []
@@ -621,6 +624,7 @@ def _count_pattern_matches(text: str, patterns: list[str]) -> bool:
     return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns)
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def analyse_reactivity(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Count papers mentioning curated reaction families and functional groups."""
     reaction_rows = []
@@ -692,6 +696,7 @@ def find_reactivity_evidence(text: str, patterns: list[str], max_evidence: int =
     return matched_phrases, snippets
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def get_reactivity_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
     """Return matched papers together with the text evidence that triggered each match."""
     columns = [
@@ -738,6 +743,7 @@ def build_reactivity_category_summary(df: pd.DataFrame, summary: pd.DataFrame, c
     return result
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def build_reactivity_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
     """Build a paper-by-category export for every detected category."""
     records: list[dict[str, Any]] = []
@@ -771,6 +777,7 @@ def build_reactivity_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
 
 
 
+@st.cache_data(show_spinner=False, ttl=3600)
 def analyse_research_gaps(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Build cautious, paper-level research-landscape indicators from the curated dictionaries."""
     reaction_columns = [
