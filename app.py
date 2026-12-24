@@ -158,7 +158,7 @@ def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], 
     """Retrieve Crossref records with a safety cap for otherwise-unbounded searches."""
     papers, cursor = [], "*"
     search_text = " ".join(terms)
-    effective_limit = limit if limit is not None else 5000
+    effective_limit = limit if limit is not None else 1000
     while len(papers) < effective_limit:
         page_size = min(1000, effective_limit - len(papers))
         params = {"query.bibliographic": search_text,
