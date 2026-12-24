@@ -20,28 +20,25 @@ case "$OS_NAME" in
     PLATFORM="linux"
     if [ "$ARCH_NAME" = "x86_64" ]; then UV_TARGET="x86_64-unknown-linux-gnu"; else UV_TARGET="aarch64-unknown-linux-gnu"; fi
     ;;
-  *)
-    echo "This setup script supports macOS and Linux."
-    exit 1
-    ;;
+  *) echo "This setup script supports macOS and Linux."; exit 1 ;;
 esac
 
-RUNTIME="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME"
+# Executables cannot run from USB drives mounted with noexec. Keep executable
+# runtime files in the user's local cache; source/app files remain on the USB.
+CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
+RUNTIME="$CACHE_BASE/paper-search-portable/$PLATFORM-$ARCH_NAME"
 UV="$RUNTIME/uv"
 UV_DOWNLOADS="$RUNTIME/uv-download"
 VENV="$RUNTIME/venv"
 mkdir -p "$RUNTIME" "$UV_DOWNLOADS"
 
-# Keep the managed Python installation and package cache on the USB drive.
 export UV_PYTHON_INSTALL_DIR="$RUNTIME/python"
 export UV_CACHE_DIR="$RUNTIME/cache"
 
 if [ ! -x "$UV" ]; then
-  echo "Downloading uv (the portable Python setup utility)..."
+  echo "Downloading uv (portable setup utility) to this computer..."
   ARCHIVE="$RUNTIME/uv.tar.gz"
   curl -fL "https://github.com/astral-sh/uv/releases/latest/download/uv-$UV_TARGET.tar.gz" -o "$ARCHIVE"
-  # Linux USB filesystems commonly do not permit ownership changes. Suppress
-  # archive ownership restoration on Linux; macOS uses its native tar behavior.
   if [ "$OS_NAME" = "Linux" ]; then
     tar --no-same-owner -xzf "$ARCHIVE" -C "$UV_DOWNLOADS"
   else
@@ -56,16 +53,15 @@ if [ ! -x "$UV" ]; then
   chmod +x "$UV"
 fi
 
-echo "Ensuring the private Python 3.12 runtime is present..."
+echo "Ensuring the private Python 3.12 runtime is present on this computer..."
 "$UV" python install 3.12
 
-# Rebuild the environment each time setup is invoked. This avoids stale absolute
-# paths when the USB drive is mounted at a different location on another machine.
-echo "Creating a fresh app environment at the current USB location..."
+echo "Creating app environment..."
 "$UV" venv --clear --python 3.12 --python-preference only-managed "$VENV"
 
-echo "Installing the app dependencies (cached packages are reused)..."
+echo "Installing app dependencies (cached downloads are reused)..."
 "$UV" pip install --python "$VENV/bin/python" -r "$ROOT/requirements.txt"
 
 echo ""
 echo "Setup completed for $PLATFORM ($ARCH_NAME)."
+echo "Runtime is stored locally on this computer at: $RUNTIME"

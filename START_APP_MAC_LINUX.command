@@ -16,13 +16,11 @@ case "$OS_NAME" in
   *) echo "Use this launcher on macOS or Linux."; exit 1 ;;
 esac
 
-RUNTIME="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME"
-UV="$RUNTIME/uv"
+CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
+RUNTIME="$CACHE_BASE/paper-search-portable/$PLATFORM-$ARCH_NAME"
 PYTHON="$RUNTIME/venv/bin/python"
 
-# Setup on every launch to ensure the environment works from the USB's current
-# mount path. uv keeps downloaded Python and package wheels in the USB cache.
-echo "Preparing the portable environment (subsequent launches should be quicker)..."
+echo "Preparing the app environment on this computer..."
 /bin/sh "$ROOT/SETUP_PORTABLE_MAC_LINUX.sh"
 
 if [ ! -x "$PYTHON" ]; then
