@@ -39,7 +39,8 @@ with st.sidebar:
     retrieve_all = st.checkbox("Retrieve all matching papers (no cap)", value=True, help="Fetch every matching record using paginated requests. Very broad searches can take a while.")
     max_results = None if retrieve_all else st.select_slider("Maximum papers to retrieve", options=[1000, 5000, 10000, 25000, 50000, 100000], value=10000)
     include_preprints = st.checkbox("Include preprints", value=False)
-    openalex_api_key = st.text_input("OpenAlex API key (optional)", type="password", help="OpenAlex now requires a free API key for cursor pagination beyond the first page. Without a key, this app retrieves up to 10,000 OpenAlex records using page-based pagination.")
+    use_openalex = st.checkbox("Include OpenAlex results", value=False, help="OpenAlex search matches can be less relevant. Leave this off to exclude OpenAlex from paper retrieval and annual database totals.")
+    openalex_api_key = st.text_input("OpenAlex API key (optional)", type="password", help="OpenAlex now requires a free API key for cursor pagination beyond the first page. Without a key, this app retrieves up to 10,000 OpenAlex records using page-based pagination.", disabled=not use_openalex)
     search_button = st.button("Search papers", type="primary", use_container_width=True, key="search_papers_button")
 
 
@@ -226,12 +227,13 @@ def merge_paper_records(papers: list[dict[str, Any]], limit: int | None) -> list
     return result if limit is None else result[:limit]
 
 
-def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int], limit: int | None, openalex_api_key: str = "") -> list[dict[str, Any]]:
-    progress = st.progress(0, text="Searching Europe PMC, Crossref, and OpenAlex…")
+def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int], limit: int | None, openalex_api_key: str = "", use_openalex: bool = False) -> list[dict[str, Any]]:
+    progress = st.progress(0, text="Searching selected scholarly indexes…")
     gathered = []
     sources = [("Europe PMC", lambda: fetch_europe_pmc_papers(query, limit)),
-               ("Crossref", lambda: fetch_crossref_papers(terms, logic, years, limit)),
-               ("OpenAlex", lambda: fetch_openalex_papers(terms, logic, years, limit, openalex_api_key))]
+               ("Crossref", lambda: fetch_crossref_papers(terms, logic, years, limit))]
+    if use_openalex:
+        sources.append(("OpenAlex", lambda: fetch_openalex_papers(terms, logic, years, limit, openalex_api_key)))
     try:
         # Launch all three index retrievals together instead of waiting for each index in sequence.
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -908,12 +910,13 @@ def analyse_research_gaps(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame,
     return reaction_landscape, combinations, citation_landscape
 
 
-def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool, openalex_api_key: str = "") -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Retrieve per-year totals from Europe PMC, Crossref, and OpenAlex independently of the paper-list cap."""
+def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool, openalex_api_key: str = "", use_openalex: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Retrieve yearly totals from selected scholarly databases independently of the paper-list cap."""
     keyword_records = []
     total_records = []
     year_list = list(range(years[0], years[1] + 1))
-    work_total = len(year_list) * (len(terms) + 1)
+    databases = ["Europe PMC", "Crossref"] + (["OpenAlex"] if use_openalex else [])
+    work_total = len(year_list) * (len(terms) + len(databases))
     progress = st.progress(0, text="Counting matching papers by year across scholarly databases…")
     done = 0
 
@@ -946,10 +949,11 @@ def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], in
             for year in year_list:
                 count_futures[(year, "Europe PMC")] = pool.submit(get_year_hit_count, combined_query, year)
                 count_futures[(year, "Crossref")] = pool.submit(get_crossref_year_hit_count, search_text, year)
-                count_futures[(year, "OpenAlex")] = pool.submit(get_openalex_year_hit_count, search_text, year, openalex_api_key)
+                if use_openalex:
+                    count_futures[(year, "OpenAlex")] = pool.submit(get_openalex_year_hit_count, search_text, year, openalex_api_key)
             for year in year_list:
                 values = {}
-                for database in ["Europe PMC", "Crossref", "OpenAlex"]:
+                for database in databases:
                     future = count_futures[(year, database)]
                     try:
                         values[database] = future.result()
@@ -992,14 +996,14 @@ if search_button:
         st.session_state.trend_totals = pd.DataFrame()
         st.session_state.retrieved_count = 0
         query = build_query(terms, logic, year_range, include_preprints)
-        with st.spinner("Searching Europe PMC, Crossref, and OpenAlex and retrieving article metadata…"):
+        with st.spinner("Searching selected databases and retrieving article metadata…"):
             try:
-                results = fetch_papers(query, terms, logic, year_range, max_results, openalex_api_key)
+                results = fetch_papers(query, terms, logic, year_range, max_results, openalex_api_key, use_openalex)
                 st.session_state.papers_df = normalize(results)
                 st.session_state.search_terms = terms
                 st.session_state.search_query = query
                 st.session_state.retrieved_count = len(results)
-                trend_keywords, trend_totals = get_database_trends(terms, logic, year_range, include_preprints, openalex_api_key)
+                trend_keywords, trend_totals = get_database_trends(terms, logic, year_range, include_preprints, openalex_api_key, use_openalex)
                 st.session_state.trend_keywords = trend_keywords
                 st.session_state.trend_totals = trend_totals
             except requests.RequestException as exc:
@@ -1010,7 +1014,7 @@ if search_button:
 df = st.session_state.papers_df
 if not df.empty:
     st.success(
-        f"Retrieved {len(df):,} unique paper records across Europe PMC, Crossref, and OpenAlex for the papers table. "
+        f"Retrieved {len(df):,} unique paper records from the selected databases for the papers table. "
         "The timeline uses database hit counts and is not limited by this retrieval cap."
     )
     tab_trends, tab_topics, tab_reactivity, tab_gaps, tab_results = st.tabs(["Publication trends", "Topic analysis", "Reactivity analysis", "Research gaps", "Papers"])
@@ -1030,7 +1034,7 @@ if not df.empty:
             )
             st.plotly_chart(chart, use_container_width=True)
             database_chart = px.line(
-                total_by_year, x="Year", y=["Europe PMC", "Crossref", "OpenAlex"], markers=True,
+                total_by_year, x="Year", y=[column for column in ["Europe PMC", "Crossref", "OpenAlex"] if column in total_by_year.columns], markers=True,
                 title="Annual database totals for the combined search",
             )
             database_chart.update_layout(xaxis_title="Publication year", yaxis_title="Matching records in each index", hovermode="x unified", xaxis=dict(dtick=5, tickformat="d"))
@@ -1473,4 +1477,4 @@ else:
     st.info("Enter keywords in the sidebar and select **Search papers** to begin.")
 
 st.divider()
-st.caption("Data sources: Europe PMC, Crossref, and OpenAlex. Search combines public scholarly indexes; coverage varies by source and paywalled full text is not retrieved.")
+st.caption("Data sources: Europe PMC and Crossref; OpenAlex is optional and disabled by default. Search combines public scholarly indexes; coverage varies by source and paywalled full text is not retrieved.")
