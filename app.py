@@ -69,10 +69,18 @@ def build_query(terms: list[str], logic: str, years: tuple[int, int], include_pr
     return query
 
 
-def request_with_retry(url: str, *, params: dict[str, Any], timeout: int = REQUEST_TIMEOUT) -> requests.Response:
-    """Retry transient API disconnects and timeouts with exponential backoff."""
+def request_with_retry(
+    url: str,
+    *,
+    params: dict[str, Any],
+    timeout: int = REQUEST_TIMEOUT,
+    max_attempts: int = 6,
+    retry_after_cap: int = 60,
+    backoff_cap: int = 30,
+) -> requests.Response:
+    """Retry transient API failures, with per-source limits to avoid long waits."""
     last_error: Exception | None = None
-    for attempt in range(6):
+    for attempt in range(max_attempts):
         try:
             response = requests.get(url, params=params, timeout=timeout, headers={"User-Agent": "ChemistryPaperSearch/1.1 (academic research)"})
             response.raise_for_status()
@@ -82,15 +90,15 @@ def request_with_retry(url: str, *, params: dict[str, Any], timeout: int = REQUE
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status not in (None, 429, 500, 502, 503, 504):
                 raise
-            if attempt == 5:
+            if attempt == max_attempts - 1:
                 break
             retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After")
             try:
-                delay = min(60, float(retry_after)) if retry_after else min(30, 1.5 ** attempt)
+                delay = min(retry_after_cap, float(retry_after)) if retry_after else min(backoff_cap, 1.5 ** attempt)
             except (TypeError, ValueError):
-                delay = min(30, 1.5 ** attempt)
+                delay = min(backoff_cap, 1.5 ** attempt)
             time.sleep(delay)
-    raise requests.RequestException(f"Europe PMC request failed after 6 attempts: {last_error}") from last_error
+    raise requests.RequestException(f"Request failed after {max_attempts} attempts: {last_error}") from last_error
 
 
 
@@ -155,7 +163,14 @@ def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], 
             "filter": f"from-pub-date:{years[0]}-01-01,until-pub-date:{years[1]}-12-31",
             "rows": page_size, "cursor": cursor,
             "select": "DOI,title,author,published-print,published-online,issued,container-title,is-referenced-by-count,abstract,type"}
-        response = request_with_retry("https://api.crossref.org/works", params=params)
+        response = request_with_retry(
+            "https://api.crossref.org/works",
+            params=params,
+            timeout=15,
+            max_attempts=3,
+            retry_after_cap=5,
+            backoff_cap=4,
+        )
         payload = response.json().get("message", {})
         batch = payload.get("items") or []
         if not batch: break
@@ -269,7 +284,14 @@ def get_crossref_year_hit_count(search_text: str, year: int) -> int:
     params = {"query.bibliographic": search_text,
               "filter": f"from-pub-date:{year}-01-01,until-pub-date:{year}-12-31",
               "rows": 1, "select": "DOI"}
-    response = request_with_retry("https://api.crossref.org/works", params=params)
+    response = request_with_retry(
+        "https://api.crossref.org/works",
+        params=params,
+        timeout=10,
+        max_attempts=2,
+        retry_after_cap=4,
+        backoff_cap=2,
+    )
     return int(response.json().get("message", {}).get("total-results", 0))
 
 
