@@ -28,14 +28,6 @@ with st.sidebar:
     st.caption("Open your institution's Shibboleth sign-in directly in the vendor portal. This app does not read passwords or browser cookies.")
     st.link_button("Open Reaxys sign-in / search", "https://www.reaxys.com/", use_container_width=True)
     st.link_button("Open SciFinder sign-in / search", "https://scifinder.cas.org/", use_container_width=True)
-    st.caption("After searching in either subscription database, export the records (RIS or CSV) and load them here. This uses your normal signed-in browser session; it does not automate or read your login.")
-    external_uploads = st.file_uploader(
-        "SciFinder / Reaxys export files (RIS or CSV)",
-        type=["ris", "txt", "csv"],
-        accept_multiple_files=True,
-        help="Export citation records from the database, then select the files here.",
-    )
-    import_external_button = st.button("Import subscription database exports", use_container_width=True)
     keywords_raw = st.text_area(
         "Keywords or phrases (one per line)",
         value="catalysis\nphotocatalysis",
@@ -386,144 +378,6 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
 
         df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
     return df
-
-
-def parse_external_export(upload: Any) -> list[dict[str, Any]]:
-    """Parse user-exported RIS or CSV citation records from SciFinder/Reaxys."""
-    filename = str(getattr(upload, "name", "") or "").casefold()
-    raw_bytes = upload.getvalue()
-    try:
-        content = raw_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        content = raw_bytes.decode("latin-1", errors="replace")
-
-    source_name = "SciFinder (import)" if "scifinder" in filename else (
-        "Reaxys (import)" if "reaxys" in filename else "Subscription database (import)"
-    )
-    records: list[dict[str, Any]] = []
-
-    def make_record(fields: dict[str, list[str]]) -> dict[str, Any]:
-        title = next(iter(fields.get("TI", []) + fields.get("T1", [])), "")
-        authors = fields.get("AU", []) + fields.get("A1", [])
-        year_value = next(iter(fields.get("PY", []) + fields.get("Y1", []) + fields.get("DA", [])), "")
-        year_match = re.search(r"\b(19|20)\d{2}\b", year_value)
-        doi = next(iter(fields.get("DO", []) + fields.get("DOI", [])), "")
-        abstract = next(iter(fields.get("AB", []) + fields.get("N2", [])), "")
-        journal = next(iter(fields.get("JO", []) + fields.get("JF", []) + fields.get("T2", [])), "")
-        pub_type = next(iter(fields.get("TY", [])), "")
-        return {
-            "pubYear": year_match.group(0) if year_match else "",
-            "title": title,
-            "abstractText": abstract,
-            "authorString": "; ".join(authors),
-            "journalTitle": journal,
-            "doi": re.sub(r"^https?://doi.org/", "", doi.strip(), flags=re.IGNORECASE),
-            "citedByCount": 0,
-            "pubType": pub_type,
-            "sourceDatabase": source_name,
-        }
-
-    if re.search(r"(?m)^\s*(?:TY\s*[- ]|ER\s*[- ])", content):
-        current: dict[str, list[str]] = {}
-        last_tag = ""
-        for line in content.splitlines():
-            match = re.match(r"^\s*([A-Z0-9]{2})\s*[- ]\s?(.*)$", line)
-            if match:
-                tag, value = match.group(1), match.group(2).strip()
-                if tag == "ER":
-                    if current:
-                        records.append(make_record(current))
-                    current, last_tag = {}, ""
-                else:
-                    current.setdefault(tag, []).append(value)
-                    last_tag = tag
-            elif line[:1].isspace() and last_tag and line.strip():
-                current[last_tag][-1] += " " + line.strip()
-        if current:
-            records.append(make_record(current))
-        return [record for record in records if record["title"]]
-
-    try:
-        table = pd.read_csv(io.StringIO(content))
-    except Exception as exc:
-        raise ValueError(f"Could not read {getattr(upload, 'name', 'file')} as RIS or CSV: {exc}") from exc
-
-    def find_column(*names: str) -> str | None:
-        wanted = {re.sub(r"[^a-z0-9]", "", name.casefold()) for name in names}
-        for column in table.columns:
-            if re.sub(r"[^a-z0-9]", "", str(column).casefold()) in wanted:
-                return str(column)
-        return None
-
-    title_col = find_column("Title", "Document Title", "Article Title", "TI")
-    if not title_col:
-        raise ValueError(f"No title column was found in {getattr(upload, 'name', 'CSV file')}.")
-    doi_col = find_column("DOI", "Digital Object Identifier")
-    year_col = find_column("Year", "Publication Year", "PY", "Date")
-    abstract_col = find_column("Abstract", "Abstract Text", "AB")
-    author_col = find_column("Authors", "Author", "Author Names", "AU")
-    journal_col = find_column("Journal", "Source Title", "Publication", "Journal Title")
-    type_col = find_column("Publication Type", "Document Type", "Type")
-    for _, row in table.iterrows():
-        title = str(row.get(title_col, "") or "").strip()
-        if not title or title.casefold() == "nan":
-            continue
-        year_value = str(row.get(year_col, "") or "") if year_col else ""
-        year_match = re.search(r"\b(19|20)\d{2}\b", year_value)
-        doi = str(row.get(doi_col, "") or "").strip() if doi_col else ""
-        records.append({
-            "pubYear": year_match.group(0) if year_match else "",
-            "title": title,
-            "abstractText": str(row.get(abstract_col, "") or "").strip() if abstract_col else "",
-            "authorString": str(row.get(author_col, "") or "").strip() if author_col else "",
-            "journalTitle": str(row.get(journal_col, "") or "").strip() if journal_col else "",
-            "doi": re.sub(r"^https?://doi.org/", "", doi, flags=re.IGNORECASE),
-            "citedByCount": 0,
-            "pubType": str(row.get(type_col, "") or "").strip() if type_col else "",
-            "sourceDatabase": source_name,
-        })
-    return records
-
-
-def combine_paper_frames(primary: pd.DataFrame, imported: pd.DataFrame) -> pd.DataFrame:
-    """Combine retrieved and imported citation records, merging duplicate metadata."""
-    if imported.empty:
-        return primary.copy()
-    combined = pd.concat([primary, imported], ignore_index=True, sort=False).fillna("")
-    grouped: dict[str, list[int]] = {}
-    for index, row in combined.iterrows():
-        doi = re.sub(r"^https?://doi.org/", "", str(row.get("DOI", "")).strip(), flags=re.IGNORECASE).casefold()
-        title_key = re.sub(r"[^a-z0-9]+", "", str(row.get("Title", "")).casefold())
-        key = "doi:" + doi if doi else ("title:" + title_key if title_key else f"unique:{index}")
-        grouped.setdefault(key, []).append(index)
-
-    merged_rows = []
-    for indices in grouped.values():
-        row = combined.loc[indices[0]].to_dict()
-        sources = set()
-        for index in indices:
-            item = combined.loc[index]
-            sources.update(filter(None, str(item.get("Source databases", "")).split("; ")))
-            for field in combined.columns:
-                if not str(row.get(field, "")).strip() and str(item.get(field, "")).strip():
-                    row[field] = item[field]
-        row["Source databases"] = "; ".join(sorted(sources))
-        merged_rows.append(row)
-
-    result = pd.DataFrame(merged_rows)
-    result["Year"] = pd.to_numeric(result["Year"], errors="coerce").astype("Int64")
-    result["Citation count"] = pd.to_numeric(result["Citation count"], errors="coerce").fillna(0).astype(int)
-    result["Full reference"] = result.apply(format_full_reference, axis=1)
-    result["Citation signal"] = "Typical / not flagged"
-    for publication_year in result["Year"].dropna().unique():
-        year_mask = result["Year"] == publication_year
-        year_citations = result.loc[year_mask, "Citation count"]
-        percentile_rank = year_citations.rank(method="max", pct=True)
-        signals = pd.Series("Typical / not flagged", index=year_citations.index)
-        signals.loc[(percentile_rank >= 0.75) & (year_citations > 0)] = "Top 25% for publication year"
-        signals.loc[(percentile_rank >= 0.90) & (year_citations > 0)] = "Top 10% for publication year"
-        result.loc[year_mask, "Citation signal"] = signals
-    return result.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
 
 
 # Topic analysis uses a curated chemistry research-theme dictionary rather than generic word counts.
@@ -1150,24 +1004,6 @@ if "papers_df" not in st.session_state:
     st.session_state.trend_keywords = pd.DataFrame()
     st.session_state.trend_totals = pd.DataFrame()
     st.session_state.retrieved_count = 0
-    st.session_state.external_papers_df = pd.DataFrame()
-
-if import_external_button and external_uploads:
-    imported_records = []
-    import_errors = []
-    for uploaded_file in external_uploads:
-        try:
-            imported_records.extend(parse_external_export(uploaded_file))
-        except ValueError as exc:
-            import_errors.append(str(exc))
-    if imported_records:
-        st.session_state.external_papers_df = normalize(imported_records)
-        st.success(f"Imported {len(imported_records):,} records from subscription database exports.")
-    if import_errors:
-        for import_error in import_errors:
-            st.warning(import_error)
-elif import_external_button:
-    st.warning("Select at least one RIS or CSV export file first.")
 
 if search_button:
     terms = clean_terms(keywords_raw)
@@ -1198,7 +1034,7 @@ if search_button:
             except (ValueError, KeyError) as exc:
                 st.error(f"The response could not be processed: {exc}")
 
-df = combine_paper_frames(st.session_state.papers_df, st.session_state.external_papers_df)
+df = st.session_state.papers_df
 if not df.empty:
     st.success(
         f"Retrieved {len(df):,} unique paper records from the selected databases for the papers table. "
