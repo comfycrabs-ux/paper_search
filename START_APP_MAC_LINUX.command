@@ -8,22 +8,27 @@ MACHINE="$(uname -m)"
 case "$MACHINE" in
   x86_64|amd64) ARCH_NAME="x86_64" ;;
   arm64|aarch64) ARCH_NAME="aarch64" ;;
-  *) echo "Unsupported processor architecture: $MACHINE"; read -r _; exit 1 ;;
+  *) echo "Unsupported processor architecture: $MACHINE"; exit 1 ;;
 esac
 case "$OS_NAME" in
   Darwin) PLATFORM="macos" ;;
   Linux) PLATFORM="linux" ;;
-  *) echo "Use this launcher on macOS or Linux."; read -r _; exit 1 ;;
+  *) echo "Use this launcher on macOS or Linux."; exit 1 ;;
 esac
 
 RUNTIME="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME"
 UV="$RUNTIME/uv"
-if [ ! -x "$UV" ]; then
-  echo "First-time setup is needed. An internet connection is required."
-  /bin/sh "$ROOT/SETUP_PORTABLE_MAC_LINUX.sh"
+PYTHON="$RUNTIME/venv/bin/python"
+
+# Setup on every launch to ensure the environment works from the USB's current
+# mount path. uv keeps downloaded Python and package wheels in the USB cache.
+echo "Preparing the portable environment (subsequent launches should be quicker)..."
+/bin/sh "$ROOT/SETUP_PORTABLE_MAC_LINUX.sh"
+
+if [ ! -x "$PYTHON" ]; then
+  echo "ERROR: Setup finished but the environment's Python executable is missing."
+  exit 1
 fi
 
-export UV_PYTHON_INSTALL_DIR="$RUNTIME/python"
-export UV_CACHE_DIR="$RUNTIME/cache"
 echo "Starting Chemistry Paper Search..."
-"$UV" run --python 3.12 --with-requirements "$ROOT/requirements.txt" -- streamlit run "$ROOT/app.py" --server.address 127.0.0.1 --server.port 8501
+"$PYTHON" -m streamlit run "$ROOT/app.py" --server.address 127.0.0.1 --server.port 8501

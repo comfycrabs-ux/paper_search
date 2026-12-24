@@ -1,52 +1,48 @@
 CHEMISTRY PAPER SEARCH — PORTABLE USB VERSION
 
 WHAT THIS IS
-This folder contains the Chemistry Paper Search application and setup/launchers for
-64-bit Windows, macOS (Intel and Apple Silicon), and common 64-bit Linux systems.
+Portable launchers and setup scripts for 64-bit Windows, macOS (Intel and Apple
+Silicon), and common 64-bit Linux systems.
 
-You do not need to install Python yourself. The first time you launch the app on
-each operating system, its launcher downloads a private Python runtime and the
-required libraries into this folder on the USB drive. This first setup requires
-an internet connection and can take several minutes.
+FIRST SETUP
+Each operating system needs internet access on its first setup. The setup downloads
+a private Python runtime and required packages into .portable-runtime on the USB.
+You do not need to install Python separately.
 
-HOW TO USE IT
+LINUX (USE A TERMINAL)
+1. Open a terminal.
+2. Change into the extracted project folder. One easy way: in your file manager,
+   open the folder, right-click an empty area, and choose "Open in Terminal".
+3. Run this command:
+   sh SETUP_PORTABLE_MAC_LINUX.sh
+4. When it finishes, launch the app with:
+   sh START_APP_MAC_LINUX.command
+5. Keep that terminal window open while using the app. Press Ctrl+C in it to stop.
+
+The Linux launcher now refreshes the environment each time, so it can adapt if
+the USB is plugged into a computer where it has a different mount location.
+Packages are cached on the USB, so later setup runs should be quicker.
 
 WINDOWS 10 / 11
-1. Open this folder on the USB drive.
-2. Double-click START_APP_WINDOWS.bat.
-3. On first use, allow the setup to finish. The app then starts in your browser.
+Double-click START_APP_WINDOWS.bat. First setup downloads the private runtime.
 
 macOS
-1. Open this folder on the USB drive.
-2. If macOS blocks the launcher, open Terminal, type "sh " (including the space),
-   drag SETUP_PORTABLE_MAC_LINUX.sh into Terminal, and press Enter once.
-3. After setup, run START_APP_MAC_LINUX.command. If needed, right-click it and
-   choose Open.
+Run sh SETUP_PORTABLE_MAC_LINUX.sh in Terminal once, then launch
+START_APP_MAC_LINUX.command (or use sh START_APP_MAC_LINUX.command in Terminal).
 
-LINUX
-1. Open a terminal in this folder.
-2. Run: sh SETUP_PORTABLE_MAC_LINUX.sh
-3. Then run: sh START_APP_MAC_LINUX.command
-
-USING THE USB ON MORE THAN ONE OPERATING SYSTEM
-Run the launcher once on each computer/operating system. Each platform gets its
-own runtime folder, so Windows, macOS and Linux installations can coexist on the
-same USB drive. The USB must have enough free space for the runtimes and packages.
+MULTI-OS USE
+Each platform/architecture uses a separate runtime folder. Keep all files together
+on the USB drive. The USB must be writable and have enough space. exFAT is a
+suitable format for sharing files between Windows and macOS.
 
 IMPORTANT LIMITATIONS
-- The application runs on your computer, but literature searches still contact
-  the Europe PMC online API. An internet connection is required to search.
-- The first setup also needs internet access to download Python and libraries.
-- This supports 64-bit Windows (Intel/AMD or ARM64), macOS (Intel or Apple
-  Silicon), and common glibc-based 64-bit Linux distributions (Intel/AMD or ARM64).
-  It does not promise support for every operating system, old 32-bit computers,
-  Alpine Linux, or unusual processor architectures.
-- Keep this whole folder together on the USB. Do not move individual files out
-  of it. Do not rename the .portable-runtime folder.
-- The USB drive must allow files to be written. exFAT is a suitable format for
-  sharing between Windows and macOS.
-- To stop the app, return to the terminal/command window and press Ctrl+C.
+- Internet is required for initial setup and for literature searches (Europe PMC).
+  The app runs locally but does not contain an offline literature database.
+- Linux support is for common glibc-based 64-bit distributions, Intel/AMD or ARM64.
+  Alpine Linux, 32-bit systems, and unusual architectures are not guaranteed.
+- Some Linux distributions may lack system libraries required by Python packages.
+  If setup reports an error, copy the full terminal error text.
+- To stop the app, press Ctrl+C in the terminal running it.
 
 APP SOURCE
-The app.py file in this folder is the application source. The runtime folders
-are generated automatically and are not stored in the GitHub repository.
+app.py is the source code. Runtime folders are created on the USB by setup.

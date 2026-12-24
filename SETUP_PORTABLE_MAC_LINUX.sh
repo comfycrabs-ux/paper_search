@@ -28,28 +28,38 @@ esac
 
 RUNTIME="$ROOT/.portable-runtime/$PLATFORM-$ARCH_NAME"
 UV="$RUNTIME/uv"
-DOWNLOADS="$RUNTIME/uv-download"
-mkdir -p "$RUNTIME" "$DOWNLOADS"
+UV_DOWNLOADS="$RUNTIME/uv-download"
+VENV="$RUNTIME/venv"
+mkdir -p "$RUNTIME" "$UV_DOWNLOADS"
+
+# Keep the managed Python installation and package cache on the USB drive.
 export UV_PYTHON_INSTALL_DIR="$RUNTIME/python"
 export UV_CACHE_DIR="$RUNTIME/cache"
 
 if [ ! -x "$UV" ]; then
-  echo "Downloading the small setup utility..."
+  echo "Downloading uv (the portable Python setup utility)..."
   ARCHIVE="$RUNTIME/uv.tar.gz"
   curl -fL "https://github.com/astral-sh/uv/releases/latest/download/uv-$UV_TARGET.tar.gz" -o "$ARCHIVE"
-  tar -xzf "$ARCHIVE" -C "$DOWNLOADS"
-  FOUND_UV="$(find "$DOWNLOADS" -type f -name uv | head -n 1)"
-  if [ -z "$FOUND_UV" ]; then echo "Could not find uv in the downloaded archive."; exit 1; fi
+  tar -xzf "$ARCHIVE" -C "$UV_DOWNLOADS"
+  FOUND_UV="$(find "$UV_DOWNLOADS" -type f -name uv | head -n 1)"
+  if [ -z "$FOUND_UV" ]; then
+    echo "ERROR: The downloaded archive did not contain the uv executable."
+    exit 1
+  fi
   cp "$FOUND_UV" "$UV"
   chmod +x "$UV"
 fi
 
-echo "Installing a private Python runtime on this USB drive..."
+echo "Ensuring the private Python 3.12 runtime is present..."
 "$UV" python install 3.12
 
-echo "Preparing the app libraries on this USB drive..."
-"$UV" run --python 3.12 --with-requirements "$ROOT/requirements.txt" -- streamlit --version
+# Rebuild the environment each time setup is invoked. This avoids stale absolute
+# paths when the USB drive is mounted at a different location on another machine.
+echo "Creating a fresh app environment at the current USB location..."
+"$UV" venv --clear --python 3.12 --python-preference only-managed "$VENV"
+
+echo "Installing the app dependencies (cached packages are reused)..."
+"$UV" pip install --python "$VENV/bin/python" -r "$ROOT/requirements.txt"
 
 echo ""
-echo "Portable setup is complete for this $PLATFORM computer."
-echo "You can now use START_APP_MAC_LINUX.command."
+echo "Setup completed for $PLATFORM ($ARCH_NAME)."

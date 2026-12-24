@@ -4,18 +4,15 @@ A local Streamlit application for searching scholarly literature and analysing c
 
 ## Portable USB version (Windows, macOS and Linux)
 
-The repository includes launchers for 64-bit Windows, macOS (Intel and Apple Silicon), and common 64-bit Linux systems.
+Portable setup scripts are included for 64-bit Windows, macOS (Intel and Apple Silicon), and common 64-bit Linux systems. See [PORTABLE_README.txt](PORTABLE_README.txt) for platform instructions.
 
-1. Copy the entire repository folder to a USB drive.
-2. On Windows, double-click `START_APP_WINDOWS.bat`.
-3. On macOS, run `SETUP_PORTABLE_MAC_LINUX.sh` in Terminal once, then open `START_APP_MAC_LINUX.command`.
-4. On Linux, run `sh SETUP_PORTABLE_MAC_LINUX.sh` once, then `sh START_APP_MAC_LINUX.command`.
+- Windows: double-click `START_APP_WINDOWS.bat`.
+- Linux: in a terminal in this folder, run `sh SETUP_PORTABLE_MAC_LINUX.sh`, then `sh START_APP_MAC_LINUX.command`.
+- macOS: run `sh SETUP_PORTABLE_MAC_LINUX.sh` in Terminal, then launch `START_APP_MAC_LINUX.command`.
 
-The first launch on each operating system downloads a private Python runtime and installs the required packages into `.portable-runtime` on the USB. You do not need to install Python separately. Each operating system gets a separate runtime folder, so the same USB can be prepared for multiple platforms.
+The setup downloads a private Python runtime and installs required packages into `.portable-runtime` on the USB drive. No separate Python installation is required. The Linux/macOS launcher refreshes its environment for the current mount location; package downloads are cached on the USB.
 
-See [PORTABLE_README.txt](PORTABLE_README.txt) for full instructions and limitations.
-
-**Internet is still required** both for first-time setup and for searching Europe PMC. The app runs locally; it is not an offline copy of the literature database. Supported targets are 64-bit Windows (x86-64/ARM64), macOS (Intel/Apple Silicon), and common glibc-based 64-bit Linux (x86-64/ARM64). This does not guarantee compatibility with every OS, 32-bit systems, Alpine Linux, or unusual hardware.
+**Internet is required** for first-time setup and for searching Europe PMC. The app runs locally but is not an offline literature database. Supported targets are 64-bit Windows (x86-64/ARM64), macOS (Intel/Apple Silicon), and common glibc-based 64-bit Linux (x86-64/ARM64). Compatibility with all operating systems, 32-bit systems, Alpine Linux, or unusual hardware is not guaranteed.
 
 ## Run from an existing Python installation
 
@@ -26,6 +23,6 @@ See [PORTABLE_README.txt](PORTABLE_README.txt) for full instructions and limitat
 
 ## Data source and scope
 
-The application queries the Europe PMC public API. Results and trend figures therefore reflect Europe PMC coverage and the selected search/retrieval settings; they are not complete cross-database counts for Scopus, Web of Science, SciFinder, ACS, Wiley, or ScienceDirect. It does not automate Shibboleth sign-in or scrape institutional database pages. Browser access to institutional subscriptions does not itself provide API access.
+The application queries the Europe PMC public API. Results and trend figures reflect Europe PMC coverage and the selected search/retrieval settings; they are not complete cross-database counts for Scopus, Web of Science, SciFinder, ACS, Wiley, or ScienceDirect. It does not automate Shibboleth sign-in or scrape institutional database pages.
 
 API information: https://europepmc.org/RestfulWebService
