@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from typing import Any
 
@@ -36,7 +36,7 @@ with st.sidebar:
     logic = st.radio("Combine terms", ["Any term (OR)", "All terms (AND)"], horizontal=False)
     year_now = date.today().year
     year_range = st.slider("Publication years", 1900, year_now, (1960, year_now))
-    retrieve_all = st.checkbox("Retrieve all matching papers (no cap)", value=True, help="Fetch every matching record using paginated requests. Very broad searches can take a while.")
+    retrieve_all = st.checkbox("Retrieve all matching papers (no cap for Europe PMC)", value=True, help="Europe PMC retrieves all matching records. To keep broad searches responsive, Crossref is capped at 5,000 records when this is selected.")
     max_results = None if retrieve_all else st.select_slider("Maximum papers to retrieve", options=[1000, 5000, 10000, 25000, 50000, 100000], value=10000)
     include_preprints = st.checkbox("Include preprints", value=False)
     use_openalex = st.checkbox("Include OpenAlex results", value=False, help="OpenAlex search matches can be less relevant. Leave this off to exclude OpenAlex from paper retrieval and annual database totals.")
@@ -155,10 +155,12 @@ def fetch_europe_pmc_papers(query: str, limit: int | None) -> list[dict[str, Any
 
 
 def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], limit: int | None) -> list[dict[str, Any]]:
+    """Retrieve Crossref records with a safety cap for otherwise-unbounded searches."""
     papers, cursor = [], "*"
     search_text = " ".join(terms)
-    while limit is None or len(papers) < limit:
-        page_size = 1000 if limit is None else min(1000, limit - len(papers))
+    effective_limit = limit if limit is not None else 5000
+    while len(papers) < effective_limit:
+        page_size = min(1000, effective_limit - len(papers))
         params = {"query.bibliographic": search_text,
             "filter": f"from-pub-date:{years[0]}-01-01,until-pub-date:{years[1]}-12-31",
             "rows": page_size, "cursor": cursor,
@@ -166,10 +168,10 @@ def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], 
         response = request_with_retry(
             "https://api.crossref.org/works",
             params=params,
-            timeout=15,
-            max_attempts=3,
-            retry_after_cap=5,
-            backoff_cap=4,
+            timeout=8,
+            max_attempts=1,
+            retry_after_cap=0,
+            backoff_cap=0,
         )
         payload = response.json().get("message", {})
         batch = payload.get("items") or []
@@ -179,7 +181,7 @@ def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], 
         if not next_cursor or next_cursor == cursor or len(batch) < page_size: break
         cursor = next_cursor
         time.sleep(0.15)
-    return papers if limit is None else papers[:limit]
+    return papers[:effective_limit]
 
 
 def fetch_openalex_papers(terms: list[str], logic: str, years: tuple[int, int], limit: int | None, api_key: str = "") -> list[dict[str, Any]]:
@@ -253,10 +255,9 @@ def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int
         # Launch all three index retrievals together instead of waiting for each index in sequence.
         with ThreadPoolExecutor(max_workers=3) as pool:
             future_by_name = {pool.submit(action): name for name, action in sources}
-            for future in future_by_name:
+            for future in as_completed(future_by_name):
                 name = future_by_name[future]
-                progress.progress(0.35, text=f"Waiting for {name} and other indexes…")
-            for future, name in [(future, future_by_name[future]) for future in future_by_name]:
+                progress.progress(0.35, text=f"Receiving results from {name}…")
                 try:
                     gathered.extend(future.result())
                 except requests.RequestException as exc:
@@ -274,7 +275,7 @@ def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int
 def get_year_hit_count(base_query: str, year: int) -> int:
     """Ask Europe PMC for its total hit count for one calendar publication year."""
     year_query = f"({base_query}) AND PUB_YEAR:{year}"
-    response = request_with_retry(API_URL, params={"query": year_query, "format": "json", "pageSize": 1, "resultType": "lite"})
+    response = request_with_retry(API_URL, params={"query": year_query, "format": "json", "pageSize": 1, "resultType": "lite"}, timeout=8, max_attempts=2, retry_after_cap=4, backoff_cap=2)
     return int(response.json().get("hitCount", 0))
 
 
@@ -287,10 +288,10 @@ def get_crossref_year_hit_count(search_text: str, year: int) -> int:
     response = request_with_retry(
         "https://api.crossref.org/works",
         params=params,
-        timeout=10,
-        max_attempts=2,
-        retry_after_cap=4,
-        backoff_cap=2,
+        timeout=4,
+        max_attempts=1,
+        retry_after_cap=0,
+        backoff_cap=0,
     )
     return int(response.json().get("message", {}).get("total-results", 0))
 
@@ -934,14 +935,11 @@ def analyse_research_gaps(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame,
 
 
 def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool, openalex_api_key: str = "", use_openalex: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Retrieve yearly totals from selected scholarly databases independently of the paper-list cap."""
-    keyword_records = []
-    total_records = []
+    """Retrieve yearly totals concurrently; retain every requested year even when a source fails."""
     year_list = list(range(years[0], years[1] + 1))
     databases = ["Europe PMC", "Crossref"] + (["OpenAlex"] if use_openalex else [])
-    work_total = len(year_list) * (len(terms) + len(databases))
-    progress = st.progress(0, text="Counting matching papers by year across scholarly databases…")
-    done = 0
+    keyword_records = []
+    total_by_year = {year: {database: None for database in databases} for year in year_list}
 
     def make_unbounded_query(terms_for_query: list[str], operator: str) -> str:
         joined = (f" {operator} ").join(quote_term(term) for term in terms_for_query)
@@ -950,52 +948,55 @@ def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], in
             query += " AND NOT PREPRINT:y"
         return query
 
+    combined_query = make_unbounded_query(terms, "OR" if logic.startswith("Any") else "AND")
+    search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
+    jobs = {}
+    for term in terms:
+        term_query = make_unbounded_query([term], "OR")
+        for year in year_list:
+            jobs[("keyword", year, term)] = (get_year_hit_count, (term_query, year))
+    for year in year_list:
+        jobs[("database", year, "Europe PMC")] = (get_year_hit_count, (combined_query, year))
+        jobs[("database", year, "Crossref")] = (get_crossref_year_hit_count, (search_text, year))
+        if use_openalex:
+            jobs[("database", year, "OpenAlex")] = (get_openalex_year_hit_count, (search_text, year, openalex_api_key))
+
+    progress = st.progress(0, text="Counting matching papers by year across scholarly databases…")
+    completed = 0
     try:
-        # Year-count calls are independent. Run them concurrently and preserve source-specific
-        # failures as missing values so a single API cutoff/error never suppresses charts.
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            for term in terms:
-                term_query = make_unbounded_query([term], "OR")
-                futures = {year: pool.submit(get_year_hit_count, term_query, year) for year in year_list}
-                for year, future in futures.items():
-                    try:
-                        count = future.result()
-                    except requests.RequestException as exc:
-                        st.warning(f"Europe PMC count failed for {term}, {year}: {exc}")
-                        count = None
-                    keyword_records.append({"Year": year, "Keyword": term, "Paper count": count})
-                    done += 1
-                    progress.progress(done / work_total, text=f"Counting yearly matches: {term} — {year}")
-            combined_query = make_unbounded_query(terms, "OR" if logic.startswith("Any") else "AND")
-            search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
-            count_futures = {}
-            for year in year_list:
-                count_futures[(year, "Europe PMC")] = pool.submit(get_year_hit_count, combined_query, year)
-                count_futures[(year, "Crossref")] = pool.submit(get_crossref_year_hit_count, search_text, year)
-                if use_openalex:
-                    count_futures[(year, "OpenAlex")] = pool.submit(get_openalex_year_hit_count, search_text, year, openalex_api_key)
-            for year in year_list:
-                values = {}
-                for database in databases:
-                    future = count_futures[(year, database)]
-                    try:
-                        values[database] = future.result()
-                    except requests.HTTPError as exc:
-                        if database == "OpenAlex" and getattr(exc.response, "status_code", None) == 401:
-                            st.warning("OpenAlex yearly totals returned HTTP 401. Provide a free API key in the sidebar; the other graph series still display.")
-                        else:
-                            st.warning(f"{database} yearly total failed for {year}; graph will show a gap for that source/year.")
-                        values[database] = None
-                    except requests.RequestException:
-                        st.warning(f"{database} yearly total failed for {year}; graph will show a gap for that source/year.")
-                        values[database] = None
-                total_records.append({"Year": year, **values})
-                done += 1
-                progress.progress(done / work_total, text=f"Counting database totals: {year}")
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            future_jobs = {pool.submit(function, *args): key for key, (function, args) in jobs.items()}
+            for future in as_completed(future_jobs):
+                kind, year, label = future_jobs[future]
+                try:
+                    count = future.result()
+                except requests.RequestException as exc:
+                    if kind == "keyword":
+                        st.warning(f"Europe PMC count unavailable for {label}, {year}: {exc}")
+                    elif label == "OpenAlex" and getattr(getattr(exc, "response", None), "status_code", None) == 401:
+                        st.warning("OpenAlex yearly totals returned HTTP 401. Provide a free API key in the sidebar; the other graph series still display.")
+                    else:
+                        st.warning(f"{label} yearly total unavailable for {year}; that point will be shown as a gap, not zero.")
+                    count = None
+                except (ValueError, KeyError, TypeError) as exc:
+                    st.warning(f"{label} yearly total could not be read for {year}: {exc}")
+                    count = None
+
+                if kind == "keyword":
+                    keyword_records.append({"Year": year, "Keyword": label, "Paper count": count})
+                else:
+                    total_by_year[year][label] = count
+                completed += 1
+                progress.progress(completed / max(1, len(jobs)), text=f"Counting yearly matches: {completed:,} of {len(jobs):,}")
     finally:
         progress.empty()
-    return pd.DataFrame(keyword_records), pd.DataFrame(total_records)
 
+    keyword_df = pd.DataFrame(keyword_records, columns=["Year", "Keyword", "Paper count"])
+    totals_df = pd.DataFrame(
+        [{"Year": year, **total_by_year[year]} for year in year_list],
+        columns=["Year", *databases],
+    )
+    return keyword_df.sort_values(["Keyword", "Year"]).reset_index(drop=True), totals_df
 
 if "papers_df" not in st.session_state:
     st.session_state.papers_df = pd.DataFrame()
