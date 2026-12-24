@@ -40,7 +40,13 @@ if [ ! -x "$UV" ]; then
   echo "Downloading uv (the portable Python setup utility)..."
   ARCHIVE="$RUNTIME/uv.tar.gz"
   curl -fL "https://github.com/astral-sh/uv/releases/latest/download/uv-$UV_TARGET.tar.gz" -o "$ARCHIVE"
-  tar -xzf "$ARCHIVE" -C "$UV_DOWNLOADS"
+  # Linux USB filesystems commonly do not permit ownership changes. Suppress
+  # archive ownership restoration on Linux; macOS uses its native tar behavior.
+  if [ "$OS_NAME" = "Linux" ]; then
+    tar --no-same-owner -xzf "$ARCHIVE" -C "$UV_DOWNLOADS"
+  else
+    tar -xzf "$ARCHIVE" -C "$UV_DOWNLOADS"
+  fi
   FOUND_UV="$(find "$UV_DOWNLOADS" -type f -name uv | head -n 1)"
   if [ -z "$FOUND_UV" ]; then
     echo "ERROR: The downloaded archive did not contain the uv executable."
