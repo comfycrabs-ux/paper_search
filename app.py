@@ -86,28 +86,139 @@ def request_with_retry(url: str, *, params: dict[str, Any], timeout: int = REQUE
     raise requests.RequestException(f"Europe PMC request failed after 6 attempts: {last_error}") from last_error
 
 
-def fetch_papers(query: str, limit: int | None) -> list[dict[str, Any]]:
-    papers: list[dict[str, Any]] = []
+
+def reconstruct_openalex_abstract(inverted_index: dict[str, list[int]] | None) -> str:
+    if not inverted_index:
+        return ""
+    positions = {int(offset): token for token, offsets in inverted_index.items() for offset in offsets}
+    return " ".join(positions[position] for position in sorted(positions))
+
+
+def normalise_crossref_record(item: dict[str, Any]) -> dict[str, Any]:
+    title = (item.get("title") or [""])[0]
+    authors = [" ".join(part for part in (author.get("given"), author.get("family")) if part) for author in item.get("author") or []]
+    date_info = item.get("published-print") or item.get("published-online") or item.get("issued") or {}
+    parts = date_info.get("date-parts") or [[]]
+    year = parts[0][0] if parts and parts[0] else ""
+    abstract = re.sub(r"<[^>]+>", " ", item.get("abstract") or "")
+    doi = (item.get("DOI") or "").strip()
+    return {"pubYear": str(year), "title": title, "abstractText": re.sub(r"\s+", " ", abstract).strip(),
+            "authorString": "; ".join(name for name in authors if name),
+            "journalTitle": (item.get("container-title") or [""])[0], "doi": doi,
+            "citedByCount": item.get("is-referenced-by-count") or 0, "pubType": item.get("type") or "",
+            "sourceDatabase": "Crossref"}
+
+
+def normalise_openalex_record(item: dict[str, Any]) -> dict[str, Any]:
+    authors = [(authorship.get("author") or {}).get("display_name") for authorship in item.get("authorships") or []]
+    doi = re.sub(r"^https?://doi.org/", "", item.get("doi") or "", flags=re.IGNORECASE).strip()
+    journal = ((item.get("primary_location") or {}).get("source") or {}).get("display_name") or ""
+    return {"pubYear": str(item.get("publication_year") or ""), "title": item.get("title") or "",
+            "abstractText": reconstruct_openalex_abstract(item.get("abstract_inverted_index")),
+            "authorString": "; ".join(name for name in authors if name), "journalTitle": journal, "doi": doi,
+            "citedByCount": item.get("cited_by_count") or 0, "pubType": item.get("type") or "",
+            "sourceDatabase": "OpenAlex"}
+
+
+def fetch_europe_pmc_papers(query: str, limit: int | None) -> list[dict[str, Any]]:
+    papers = []
     cursor = "*"
-    progress = st.progress(0, text="Retrieving article records from Europe PMC…")
+    while limit is None or len(papers) < limit:
+        page_size = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit - len(papers))
+        response = request_with_retry(API_URL, params={"query": query, "format": "json", "pageSize": page_size,
+            "cursorMark": cursor, "resultType": "core", "sort": "PUB_YEAR desc"})
+        payload = response.json()
+        batch = payload.get("resultList", {}).get("result", [])
+        if not batch: break
+        for paper in batch: paper["sourceDatabase"] = "Europe PMC"
+        papers.extend(batch)
+        next_cursor = payload.get("nextCursorMark")
+        if not next_cursor or next_cursor == cursor or len(batch) < page_size: break
+        cursor = next_cursor
+        time.sleep(0.25)
+    return papers if limit is None else papers[:limit]
+
+
+def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], limit: int | None) -> list[dict[str, Any]]:
+    papers, cursor = [], "*"
+    search_text = " ".join(terms)
+    while limit is None or len(papers) < limit:
+        page_size = 1000 if limit is None else min(1000, limit - len(papers))
+        params = {"query.bibliographic": search_text,
+            "filter": f"from-pub-date:{years[0]}-01-01,until-pub-date:{years[1]}-12-31",
+            "rows": page_size, "cursor": cursor,
+            "select": "DOI,title,author,published-print,published-online,issued,container-title,is-referenced-by-count,abstract,type"}
+        response = request_with_retry("https://api.crossref.org/works", params=params)
+        payload = response.json().get("message", {})
+        batch = payload.get("items") or []
+        if not batch: break
+        papers.extend(normalise_crossref_record(item) for item in batch)
+        next_cursor = payload.get("next-cursor")
+        if not next_cursor or next_cursor == cursor or len(batch) < page_size: break
+        cursor = next_cursor
+        time.sleep(0.15)
+    return papers if limit is None else papers[:limit]
+
+
+def fetch_openalex_papers(terms: list[str], logic: str, years: tuple[int, int], limit: int | None) -> list[dict[str, Any]]:
+    papers, cursor = [], "*"
+    search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
+    while limit is None or len(papers) < limit:
+        page_size = 200 if limit is None else min(200, limit - len(papers))
+        params = {"search": search_text,
+            "filter": f"from_publication_date:{years[0]}-01-01,to_publication_date:{years[1]}-12-31",
+            "per-page": page_size, "cursor": cursor, "mailto": "chemistry-paper-search@example.com"}
+        response = request_with_retry("https://api.openalex.org/works", params=params)
+        payload = response.json()
+        batch = payload.get("results") or []
+        if not batch: break
+        papers.extend(normalise_openalex_record(item) for item in batch)
+        next_cursor = payload.get("meta", {}).get("next_cursor")
+        if not next_cursor or next_cursor == cursor or len(batch) < page_size: break
+        cursor = next_cursor
+        time.sleep(0.15)
+    return papers if limit is None else papers[:limit]
+
+
+def merge_paper_records(papers: list[dict[str, Any]], limit: int | None) -> list[dict[str, Any]]:
+    merged = {}
+    for paper in papers:
+        doi = re.sub(r"^https?://doi.org/", "", str(paper.get("doi") or "").strip(), flags=re.IGNORECASE).casefold()
+        title_key = re.sub(r"[^a-z0-9]+", "", str(paper.get("title") or "").casefold())
+        key = "doi:" + doi if doi else "title:" + title_key
+        if key in ("doi:", "title:"): key += ":unique:" + str(len(merged))
+        if key not in merged:
+            merged[key] = dict(paper)
+            continue
+        old = merged[key]
+        sources = set(filter(None, str(old.get("sourceDatabase") or "").split("; ")))
+        sources.update(filter(None, str(paper.get("sourceDatabase") or "").split("; ")))
+        old["sourceDatabase"] = "; ".join(sorted(sources))
+        for field in ("title", "abstractText", "authorString", "journalTitle", "doi", "pubYear", "pubType"):
+            if not old.get(field) and paper.get(field): old[field] = paper[field]
+        old["citedByCount"] = max(int(old.get("citedByCount") or 0), int(paper.get("citedByCount") or 0))
+    result = list(merged.values())
+    result.sort(key=lambda item: (int(item.get("pubYear") or 0), str(item.get("title") or "").casefold()), reverse=True)
+    return result if limit is None else result[:limit]
+
+
+def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int], limit: int | None) -> list[dict[str, Any]]:
+    progress = st.progress(0, text="Searching Europe PMC, Crossref, and OpenAlex…")
+    gathered = []
+    sources = [("Europe PMC", lambda: fetch_europe_pmc_papers(query, limit)),
+               ("Crossref", lambda: fetch_crossref_papers(terms, logic, years, limit)),
+               ("OpenAlex", lambda: fetch_openalex_papers(terms, logic, years, limit))]
     try:
-        while limit is None or len(papers) < limit:
-            page_size = PAGE_SIZE if limit is None else min(PAGE_SIZE, limit - len(papers))
-            response = request_with_retry(API_URL, params={"query": query, "format": "json", "pageSize": page_size, "cursorMark": cursor, "resultType": "core", "sort": "PUB_YEAR desc"})
-            payload = response.json()
-            batch = payload.get("resultList", {}).get("result", [])
-            if not batch:
-                break
-            papers.extend(batch)
-            progress.progress(min(1.0, len(papers) / limit) if limit else 0.0, text=f"Retrieved {len(papers):,} records…")
-            next_cursor = payload.get("nextCursorMark")
-            if not next_cursor or next_cursor == cursor or len(batch) < page_size:
-                break
-            cursor = next_cursor
-            time.sleep(0.25)
+        for index, (name, action) in enumerate(sources):
+            progress.progress(index / len(sources), text=f"Retrieving records from {name}…")
+            try:
+                gathered.extend(action())
+            except requests.RequestException as exc:
+                st.warning(f"{name} search failed; continuing with other sources. Details: {exc}")
+        progress.progress(1.0, text="Merging and deduplicating results…")
+        return merge_paper_records(gathered, limit)
     finally:
         progress.empty()
-    return papers if limit is None else papers[:limit]
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
@@ -140,6 +251,7 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
             "PMCID": pmcid,
             "Source link": link,
             "Publication type": p.get("pubType") or "",
+            "Source databases": p.get("sourceDatabase") or "Europe PMC",
         })
     df = pd.DataFrame(rows)
     if not df.empty:
@@ -164,56 +276,6 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
 
         df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
     return df
-
-# Canonical older references that are poorly represented in some general biomedical
-# indexes. These are added only when the user's search explicitly targets topochemistry.
-# The year slider still controls whether they are included.
-TOPochemistry_SEED_PAPERS = [
-    {
-        "pubYear": "1964",
-        "title": "383. Topochemistry. Part I. A Survey",
-        "authorString": "M. D. Cohen; G. M. J. Schmidt",
-        "journalTitle": "Journal of the Chemical Society (Resumed)",
-        "doi": "10.1039/JR9640001996",
-        "abstractText": "A survey of solid-state reactions of organic compounds, discussing the topochemical postulate that reactions in crystals occur with minimum atomic or molecular movement.",
-        "citedByCount": 0,
-        "pubType": "journal article",
-    },
-    {
-        "pubYear": "1964",
-        "title": "384. Topochemistry. Part II. The Photochemistry of Trans-Cinnamic Acids",
-        "authorString": "M. D. Cohen; G. M. J. Schmidt; F. I. Sonntag",
-        "journalTitle": "Journal of the Chemical Society (Resumed)",
-        "doi": "10.1039/JR9640002000",
-        "abstractText": "",
-        "citedByCount": 0,
-        "pubType": "journal article",
-    },
-    {
-        "pubYear": "1964",
-        "title": "385. Topochemistry. Part III. The Crystal Chemistry of Some Trans-Cinnamic Acids",
-        "authorString": "G. M. J. Schmidt",
-        "journalTitle": "Journal of the Chemical Society (Resumed)",
-        "doi": "10.1039/JR9640002014",
-        "abstractText": "",
-        "citedByCount": 0,
-        "pubType": "journal article",
-    },
-]
-
-
-def add_curated_historical_references(papers: list[dict[str, Any]], terms: list[str], years: tuple[int, int]) -> list[dict[str, Any]]:
-    """Supplement Europe PMC results with known canonical references for explicit topochemistry searches."""
-    if not any(re.search(r"\btopochem(?:istry|ical)\b", term, flags=re.IGNORECASE) for term in terms):
-        return papers
-    existing_dois = {str(p.get("doi", "")).strip().casefold() for p in papers if p.get("doi")}
-    supplements = [
-        paper for paper in TOPochemistry_SEED_PAPERS
-        if years[0] <= int(paper["pubYear"]) <= years[1]
-        and paper["doi"].casefold() not in existing_dois
-    ]
-    return papers + supplements
-
 
 # Topic analysis uses a curated chemistry research-theme dictionary rather than generic word counts.
 # Each paper contributes at most once to each topic. Patterns target specific research subjects,
@@ -782,10 +844,9 @@ if search_button:
         st.session_state.trend_totals = pd.DataFrame()
         st.session_state.retrieved_count = 0
         query = build_query(terms, logic, year_range, include_preprints)
-        with st.spinner("Searching Europe PMC and retrieving article metadata…"):
+        with st.spinner("Searching Europe PMC, Crossref, and OpenAlex and retrieving article metadata…"):
             try:
-                results = fetch_papers(query, max_results)
-                results = add_curated_historical_references(results, terms, year_range)
+                results = fetch_papers(query, terms, logic, year_range, max_results)
                 st.session_state.papers_df = normalize(results)
                 st.session_state.search_terms = terms
                 st.session_state.search_query = query
@@ -801,7 +862,7 @@ if search_button:
 df = st.session_state.papers_df
 if not df.empty:
     st.success(
-        f"Retrieved {len(df):,} unique paper records for the papers table. "
+        f"Retrieved {len(df):,} unique paper records across Europe PMC, Crossref, and OpenAlex for the papers table. "
         "The timeline uses database hit counts and is not limited by this retrieval cap."
     )
     tab_trends, tab_topics, tab_reactivity, tab_gaps, tab_results = st.tabs(["Publication trends", "Topic analysis", "Reactivity analysis", "Research gaps", "Papers"])
@@ -1222,4 +1283,4 @@ else:
     st.info("Enter keywords in the sidebar and select **Search papers** to begin.")
 
 st.divider()
-st.caption("Data source: Europe PMC. This app searches article titles and abstracts through a public API; it does not sign in to university database websites or retrieve paywalled full text.")
+st.caption("Data sources: Europe PMC, Crossref, and OpenAlex. Search combines public scholarly indexes; coverage varies by source and paywalled full text is not retrieved.")
