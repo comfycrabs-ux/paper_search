@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from typing import Any
 
@@ -23,6 +24,10 @@ st.caption("Search scholarly article titles and abstracts, then explore publicat
 
 with st.sidebar:
     st.header("Search")
+    st.subheader("Search subscription databases")
+    st.caption("Open your institution's Shibboleth sign-in directly in the vendor portal. This app does not read passwords or browser cookies.")
+    st.link_button("Open Reaxys sign-in / search", "https://www.reaxys.com/", use_container_width=True)
+    st.link_button("Open SciFinder sign-in / search", "https://scifinder.cas.org/", use_container_width=True)
     keywords_raw = st.text_area(
         "Keywords or phrases (one per line)",
         value="catalysis\nphotocatalysis",
@@ -228,15 +233,20 @@ def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int
                ("Crossref", lambda: fetch_crossref_papers(terms, logic, years, limit)),
                ("OpenAlex", lambda: fetch_openalex_papers(terms, logic, years, limit, openalex_api_key))]
     try:
-        for index, (name, action) in enumerate(sources):
-            progress.progress(index / len(sources), text=f"Retrieving records from {name}…")
-            try:
-                gathered.extend(action())
-            except requests.RequestException as exc:
-                if name == "OpenAlex" and getattr(getattr(exc, "response", None), "status_code", None) == 401:
-                    st.warning("OpenAlex returned HTTP 401. Its current API requires a free API key for this search. Enter your key in the sidebar; Europe PMC and Crossref results will still be retained.")
-                else:
-                    st.warning(f"{name} search failed; continuing with other sources. Details: {exc}")
+        # Launch all three index retrievals together instead of waiting for each index in sequence.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            future_by_name = {pool.submit(action): name for name, action in sources}
+            for future in future_by_name:
+                name = future_by_name[future]
+                progress.progress(0.35, text=f"Waiting for {name} and other indexes…")
+            for future, name in [(future, future_by_name[future]) for future in future_by_name]:
+                try:
+                    gathered.extend(future.result())
+                except requests.RequestException as exc:
+                    if name == "OpenAlex" and getattr(getattr(exc, "response", None), "status_code", None) == 401:
+                        st.warning("OpenAlex returned HTTP 401. Enter a free API key in the sidebar; other sources remain available.")
+                    else:
+                        st.warning(f"{name} search failed; continuing with other sources. Details: {exc}")
         progress.progress(1.0, text="Merging and deduplicating results…")
         return merge_paper_records(gathered, limit)
     finally:
@@ -273,6 +283,29 @@ def get_openalex_year_hit_count(search_text: str, year: int, api_key: str = "") 
     return int(response.json().get("meta", {}).get("count", 0))
 
 
+def format_full_reference(row: Any) -> str:
+    """Build a human-readable reference with DOI resolver URL, not a bare DOI token."""
+    year = str(row.get("Year", "") or "").strip()
+    authors = str(row.get("Authors", "") or "").strip()
+    title = str(row.get("Title", "") or "").strip()
+    journal = str(row.get("Journal", "") or "").strip()
+    doi = re.sub(r"^https?://doi.org/", "", str(row.get("DOI", "") or "").strip(), flags=re.IGNORECASE)
+    pieces = []
+    if authors:
+        pieces.append(authors.rstrip(".;"))
+    if year:
+        pieces.append(f"({year})")
+    if title:
+        pieces.append(f"{title.rstrip('.')}." )
+    if journal:
+        pieces.append(f"*{journal.rstrip('.')}*.")
+    if doi:
+        pieces.append(f"DOI: https://doi.org/{doi}")
+    elif str(row.get("Source link", "") or "").strip():
+        pieces.append(f"Link: {str(row.get('Source link')).strip()}")
+    return " ".join(pieces)
+
+
 def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
     rows = []
     for p in papers:
@@ -302,6 +335,7 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
         df = df.drop_duplicates(subset=["DOI", "Title"], keep="first")
         df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype("Int64")
         df["Citation count"] = pd.to_numeric(df["Citation count"], errors="coerce").fillna(0).astype(int)
+        df["Full reference"] = df.apply(format_full_reference, axis=1)
 
         # Compare citation counts only with papers from the same publication year
         # within this search's retrieved set, reducing the age advantage of older work.
@@ -491,14 +525,14 @@ def build_topic_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def add_topic_dois_to_summary(summary: pd.DataFrame, paper_records: pd.DataFrame) -> pd.DataFrame:
-    """Add a semicolon-separated DOI field to topic totals for CSV/Excel exports."""
+    """Add multi-line, full formatted references to each topic summary for readability."""
     result = summary.copy()
-    doi_by_topic = {}
+    references_by_topic = {}
     if not paper_records.empty:
         for topic, group in paper_records.groupby("Topic"):
-            dois = sorted({str(value).strip() for value in group["DOI"].dropna() if str(value).strip()})
-            doi_by_topic[topic] = "; ".join(dois)
-    result["DOIs"] = result["Topic"].map(doi_by_topic).fillna("")
+            refs = sorted({format_full_reference(row) for _, row in group.iterrows() if str(row.get("DOI", "") or "").strip()})
+            references_by_topic[topic] = "\n".join(refs)
+    result["References (including DOI links)"] = result["Topic"].map(references_by_topic).fillna("")
     return result
 
 
@@ -693,14 +727,14 @@ def get_reactivity_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataF
 
 
 def build_reactivity_category_summary(df: pd.DataFrame, summary: pd.DataFrame, category_column: str, patterns_by_category: dict[str, list[str]]) -> pd.DataFrame:
-    """Add DOI lists to each category total for direct display and spreadsheet export."""
+    """Add one full formatted reference per line to category totals."""
     result = summary.copy()
-    doi_lists = {}
+    references_by_category = {}
     for category in result[category_column].tolist():
         matches = get_reactivity_paper_list(df, patterns_by_category.get(category, []))
-        dois = sorted({str(value).strip() for value in matches["DOI"].dropna() if str(value).strip()})
-        doi_lists[category] = "; ".join(dois)
-    result["DOIs"] = result[category_column].map(doi_lists).fillna("")
+        refs = sorted({format_full_reference(row) for _, row in matches.iterrows() if str(row.get("DOI", "") or "").strip()})
+        references_by_category[category] = "\n".join(refs)
+    result["References (including DOI links)"] = result[category_column].map(references_by_category).fillna("")
     return result
 
 
@@ -884,34 +918,46 @@ def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], in
         return query
 
     try:
-        for term in terms:
-            term_query = make_unbounded_query([term], "OR")
+        # Year-count calls are independent. Run them concurrently and preserve source-specific
+        # failures as missing values so a single API cutoff/error never suppresses charts.
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            for term in terms:
+                term_query = make_unbounded_query([term], "OR")
+                futures = {year: pool.submit(get_year_hit_count, term_query, year) for year in year_list}
+                for year, future in futures.items():
+                    try:
+                        count = future.result()
+                    except requests.RequestException as exc:
+                        st.warning(f"Europe PMC count failed for {term}, {year}: {exc}")
+                        count = None
+                    keyword_records.append({"Year": year, "Keyword": term, "Paper count": count})
+                    done += 1
+                    progress.progress(done / work_total, text=f"Counting yearly matches: {term} — {year}")
+            combined_query = make_unbounded_query(terms, "OR" if logic.startswith("Any") else "AND")
+            search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
+            count_futures = {}
             for year in year_list:
-                count = get_year_hit_count(term_query, year)
-                keyword_records.append({"Year": year, "Keyword": term, "Paper count": count})
+                count_futures[(year, "Europe PMC")] = pool.submit(get_year_hit_count, combined_query, year)
+                count_futures[(year, "Crossref")] = pool.submit(get_crossref_year_hit_count, search_text, year)
+                count_futures[(year, "OpenAlex")] = pool.submit(get_openalex_year_hit_count, search_text, year, openalex_api_key)
+            for year in year_list:
+                values = {}
+                for database in ["Europe PMC", "Crossref", "OpenAlex"]:
+                    future = count_futures[(year, database)]
+                    try:
+                        values[database] = future.result()
+                    except requests.HTTPError as exc:
+                        if database == "OpenAlex" and getattr(exc.response, "status_code", None) == 401:
+                            st.warning("OpenAlex yearly totals returned HTTP 401. Provide a free API key in the sidebar; the other graph series still display.")
+                        else:
+                            st.warning(f"{database} yearly total failed for {year}; graph will show a gap for that source/year.")
+                        values[database] = None
+                    except requests.RequestException:
+                        st.warning(f"{database} yearly total failed for {year}; graph will show a gap for that source/year.")
+                        values[database] = None
+                total_records.append({"Year": year, **values})
                 done += 1
-                progress.progress(done / work_total, text=f"Counting yearly matches: {term} — {year}")
-        combined_query = make_unbounded_query(terms, "OR" if logic.startswith("Any") else "AND")
-        search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
-        openalex_unavailable = False
-        for year in year_list:
-            europe_pmc_count = get_year_hit_count(combined_query, year)
-            crossref_count = get_crossref_year_hit_count(search_text, year)
-            if openalex_unavailable:
-                openalex_count = None
-            else:
-                try:
-                    openalex_count = get_openalex_year_hit_count(search_text, year, openalex_api_key)
-                except requests.HTTPError as exc:
-                    if getattr(exc.response, "status_code", None) == 401:
-                        openalex_unavailable = True
-                        openalex_count = None
-                        st.warning("OpenAlex annual totals returned HTTP 401. Add a free OpenAlex API key in the sidebar to enable OpenAlex retrieval and annual counts.")
-                    else:
-                        raise
-            total_records.append({"Year": year, "Europe PMC": europe_pmc_count, "Crossref": crossref_count, "OpenAlex": openalex_count})
-            done += 1
-            progress.progress(done / work_total, text=f"Counting database totals: {year}")
+                progress.progress(done / work_total, text=f"Counting database totals: {year}")
     finally:
         progress.empty()
     return pd.DataFrame(keyword_records), pd.DataFrame(total_records)
