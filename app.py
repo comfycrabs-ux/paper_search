@@ -34,6 +34,7 @@ with st.sidebar:
     retrieve_all = st.checkbox("Retrieve all matching papers (no cap)", value=True, help="Fetch every matching record using paginated requests. Very broad searches can take a while.")
     max_results = None if retrieve_all else st.select_slider("Maximum papers to retrieve", options=[1000, 5000, 10000, 25000, 50000, 100000], value=10000)
     include_preprints = st.checkbox("Include preprints", value=False)
+    openalex_api_key = st.text_input("OpenAlex API key (optional)", type="password", help="OpenAlex now requires a free API key for cursor pagination beyond the first page. Without a key, this app retrieves up to 10,000 OpenAlex records using page-based pagination.")
     search_button = st.button("Search papers", type="primary", use_container_width=True, key="search_papers_button")
 
 
@@ -160,23 +161,41 @@ def fetch_crossref_papers(terms: list[str], logic: str, years: tuple[int, int], 
     return papers if limit is None else papers[:limit]
 
 
-def fetch_openalex_papers(terms: list[str], logic: str, years: tuple[int, int], limit: int | None) -> list[dict[str, Any]]:
-    papers, cursor = [], "*"
+def fetch_openalex_papers(terms: list[str], logic: str, years: tuple[int, int], limit: int | None, api_key: str = "") -> list[dict[str, Any]]:
+    """Use cursor paging with a key; otherwise use public page paging (first 10,000 records)."""
+    papers = []
     search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
-    while limit is None or len(papers) < limit:
-        page_size = 200 if limit is None else min(200, limit - len(papers))
+    use_cursor = bool(api_key.strip())
+    cursor = "*"
+    page = 1
+    anonymous_limit = 10000
+    effective_limit = limit if limit is not None else (None if use_cursor else anonymous_limit)
+    while effective_limit is None or len(papers) < effective_limit:
+        page_size = 100 if effective_limit is None else min(100, effective_limit - len(papers))
         params = {"search": search_text,
             "filter": f"from_publication_date:{years[0]}-01-01,to_publication_date:{years[1]}-12-31",
-            "per-page": page_size, "cursor": cursor, "mailto": "chemistry-paper-search@example.com"}
+            "per-page": page_size, "mailto": "chemistry-paper-search@example.com"}
+        if use_cursor:
+            params["cursor"] = cursor
+            params["api_key"] = api_key.strip()
+        else:
+            params["page"] = page
         response = request_with_retry("https://api.openalex.org/works", params=params)
         payload = response.json()
         batch = payload.get("results") or []
         if not batch: break
         papers.extend(normalise_openalex_record(item) for item in batch)
-        next_cursor = payload.get("meta", {}).get("next_cursor")
-        if not next_cursor or next_cursor == cursor or len(batch) < page_size: break
-        cursor = next_cursor
+        if len(batch) < page_size: break
+        if use_cursor:
+            next_cursor = payload.get("meta", {}).get("next_cursor")
+            if not next_cursor or next_cursor == cursor: break
+            cursor = next_cursor
+        else:
+            if page * page_size >= anonymous_limit: break
+            page += 1
         time.sleep(0.15)
+    if not use_cursor and len(papers) >= anonymous_limit:
+        st.info("OpenAlex retrieval is limited to its first 10,000 results without an API key. Add a free OpenAlex key in the sidebar for full cursor pagination.")
     return papers if limit is None else papers[:limit]
 
 
@@ -202,19 +221,22 @@ def merge_paper_records(papers: list[dict[str, Any]], limit: int | None) -> list
     return result if limit is None else result[:limit]
 
 
-def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int], limit: int | None) -> list[dict[str, Any]]:
+def fetch_papers(query: str, terms: list[str], logic: str, years: tuple[int, int], limit: int | None, openalex_api_key: str = "") -> list[dict[str, Any]]:
     progress = st.progress(0, text="Searching Europe PMC, Crossref, and OpenAlex…")
     gathered = []
     sources = [("Europe PMC", lambda: fetch_europe_pmc_papers(query, limit)),
                ("Crossref", lambda: fetch_crossref_papers(terms, logic, years, limit)),
-               ("OpenAlex", lambda: fetch_openalex_papers(terms, logic, years, limit))]
+               ("OpenAlex", lambda: fetch_openalex_papers(terms, logic, years, limit, openalex_api_key))]
     try:
         for index, (name, action) in enumerate(sources):
             progress.progress(index / len(sources), text=f"Retrieving records from {name}…")
             try:
                 gathered.extend(action())
             except requests.RequestException as exc:
-                st.warning(f"{name} search failed; continuing with other sources. Details: {exc}")
+                if name == "OpenAlex" and getattr(getattr(exc, "response", None), "status_code", None) == 401:
+                    st.warning("OpenAlex returned HTTP 401. Its current API requires a free API key for this search. Enter your key in the sidebar; Europe PMC and Crossref results will still be retained.")
+                else:
+                    st.warning(f"{name} search failed; continuing with other sources. Details: {exc}")
         progress.progress(1.0, text="Merging and deduplicating results…")
         return merge_paper_records(gathered, limit)
     finally:
@@ -227,6 +249,28 @@ def get_year_hit_count(base_query: str, year: int) -> int:
     year_query = f"({base_query}) AND PUB_YEAR:{year}"
     response = request_with_retry(API_URL, params={"query": year_query, "format": "json", "pageSize": 1, "resultType": "lite"})
     return int(response.json().get("hitCount", 0))
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def get_crossref_year_hit_count(search_text: str, year: int) -> int:
+    """Return Crossref's matching record count for one publication year."""
+    params = {"query.bibliographic": search_text,
+              "filter": f"from-pub-date:{year}-01-01,until-pub-date:{year}-12-31",
+              "rows": 1, "select": "DOI"}
+    response = request_with_retry("https://api.crossref.org/works", params=params)
+    return int(response.json().get("message", {}).get("total-results", 0))
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def get_openalex_year_hit_count(search_text: str, year: int, api_key: str = "") -> int:
+    """Return OpenAlex's matching work count for one publication year."""
+    params = {"search": search_text,
+              "filter": f"from_publication_date:{year}-01-01,to_publication_date:{year}-12-31",
+              "per-page": 1, "mailto": "chemistry-paper-search@example.com"}
+    if api_key.strip():
+        params["api_key"] = api_key.strip()
+    response = request_with_retry("https://api.openalex.org/works", params=params)
+    return int(response.json().get("meta", {}).get("count", 0))
 
 
 def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
@@ -434,6 +478,30 @@ def get_topic_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def build_topic_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
+    """Build one record per paper-topic match, retaining DOI and source URL."""
+    records = []
+    for topic, patterns in CHEMISTRY_TOPICS.items():
+        matches = get_topic_paper_list(df, patterns)
+        if not matches.empty:
+            matches.insert(0, "Topic", topic)
+            records.append(matches)
+    columns = ["Topic", "Year", "Title", "Authors", "Journal", "Citation count", "DOI", "Source link", "Matched in title"]
+    return pd.concat(records, ignore_index=True) if records else pd.DataFrame(columns=columns)
+
+
+def add_topic_dois_to_summary(summary: pd.DataFrame, paper_records: pd.DataFrame) -> pd.DataFrame:
+    """Add a semicolon-separated DOI field to topic totals for CSV/Excel exports."""
+    result = summary.copy()
+    doi_by_topic = {}
+    if not paper_records.empty:
+        for topic, group in paper_records.groupby("Topic"):
+            dois = sorted({str(value).strip() for value in group["DOI"].dropna() if str(value).strip()})
+            doi_by_topic[topic] = "; ".join(dois)
+    result["DOIs"] = result["Topic"].map(doi_by_topic).fillna("")
+    return result
+
+
 # Curated text patterns for reaction-family and functional-group screening.
 # This is deliberately a transparent first-pass classifier, not reaction extraction
 # from molecular structures or a claim that every paper experimentally performs the reaction.
@@ -624,6 +692,18 @@ def get_reactivity_paper_list(df: pd.DataFrame, patterns: list[str]) -> pd.DataF
     ).reset_index(drop=True)
 
 
+def build_reactivity_category_summary(df: pd.DataFrame, summary: pd.DataFrame, category_column: str, patterns_by_category: dict[str, list[str]]) -> pd.DataFrame:
+    """Add DOI lists to each category total for direct display and spreadsheet export."""
+    result = summary.copy()
+    doi_lists = {}
+    for category in result[category_column].tolist():
+        matches = get_reactivity_paper_list(df, patterns_by_category.get(category, []))
+        dois = sorted({str(value).strip() for value in matches["DOI"].dropna() if str(value).strip()})
+        doi_lists[category] = "; ".join(dois)
+    result["DOIs"] = result[category_column].map(doi_lists).fillna("")
+    return result
+
+
 def build_reactivity_paper_exports(df: pd.DataFrame) -> pd.DataFrame:
     """Build a paper-by-category export for every detected category."""
     records: list[dict[str, Any]] = []
@@ -787,13 +867,13 @@ def analyse_research_gaps(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame,
     return reaction_landscape, combinations, citation_landscape
 
 
-def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Retrieve yearly total counts from the API, independent of the papers table result cap."""
+def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], include_preprints: bool, openalex_api_key: str = "") -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Retrieve per-year totals from Europe PMC, Crossref, and OpenAlex independently of the paper-list cap."""
     keyword_records = []
     total_records = []
     year_list = list(range(years[0], years[1] + 1))
     work_total = len(year_list) * (len(terms) + 1)
-    progress = st.progress(0, text="Counting matching papers by year from Europe PMC…")
+    progress = st.progress(0, text="Counting matching papers by year across scholarly databases…")
     done = 0
 
     def make_unbounded_query(terms_for_query: list[str], operator: str) -> str:
@@ -812,11 +892,26 @@ def get_database_trends(terms: list[str], logic: str, years: tuple[int, int], in
                 done += 1
                 progress.progress(done / work_total, text=f"Counting yearly matches: {term} — {year}")
         combined_query = make_unbounded_query(terms, "OR" if logic.startswith("Any") else "AND")
+        search_text = " OR ".join(terms) if logic.startswith("Any") else " ".join(terms)
+        openalex_unavailable = False
         for year in year_list:
-            count = get_year_hit_count(combined_query, year)
-            total_records.append({"Year": year, "Papers": count})
+            europe_pmc_count = get_year_hit_count(combined_query, year)
+            crossref_count = get_crossref_year_hit_count(search_text, year)
+            if openalex_unavailable:
+                openalex_count = None
+            else:
+                try:
+                    openalex_count = get_openalex_year_hit_count(search_text, year, openalex_api_key)
+                except requests.HTTPError as exc:
+                    if getattr(exc.response, "status_code", None) == 401:
+                        openalex_unavailable = True
+                        openalex_count = None
+                        st.warning("OpenAlex annual totals returned HTTP 401. Add a free OpenAlex API key in the sidebar to enable OpenAlex retrieval and annual counts.")
+                    else:
+                        raise
+            total_records.append({"Year": year, "Europe PMC": europe_pmc_count, "Crossref": crossref_count, "OpenAlex": openalex_count})
             done += 1
-            progress.progress(done / work_total, text=f"Counting total matches: {year}")
+            progress.progress(done / work_total, text=f"Counting database totals: {year}")
     finally:
         progress.empty()
     return pd.DataFrame(keyword_records), pd.DataFrame(total_records)
@@ -846,12 +941,12 @@ if search_button:
         query = build_query(terms, logic, year_range, include_preprints)
         with st.spinner("Searching Europe PMC, Crossref, and OpenAlex and retrieving article metadata…"):
             try:
-                results = fetch_papers(query, terms, logic, year_range, max_results)
+                results = fetch_papers(query, terms, logic, year_range, max_results, openalex_api_key)
                 st.session_state.papers_df = normalize(results)
                 st.session_state.search_terms = terms
                 st.session_state.search_query = query
                 st.session_state.retrieved_count = len(results)
-                trend_keywords, trend_totals = get_database_trends(terms, logic, year_range, include_preprints)
+                trend_keywords, trend_totals = get_database_trends(terms, logic, year_range, include_preprints, openalex_api_key)
                 st.session_state.trend_keywords = trend_keywords
                 st.session_state.trend_totals = trend_totals
             except requests.RequestException as exc:
@@ -881,12 +976,17 @@ if not df.empty:
                 hovermode="x unified", xaxis=dict(dtick=5, tickformat="d"),
             )
             st.plotly_chart(chart, use_container_width=True)
-            bar = px.bar(total_by_year, x="Year", y="Papers", title="All papers matching the combined search per year")
-            bar.update_layout(xaxis_title="Publication year", yaxis_title="Matching database records", xaxis=dict(dtick=5, tickformat="d"))
-            st.plotly_chart(bar, use_container_width=True)
+            database_chart = px.line(
+                total_by_year, x="Year", y=["Europe PMC", "Crossref", "OpenAlex"], markers=True,
+                title="Annual database totals for the combined search",
+            )
+            database_chart.update_layout(xaxis_title="Publication year", yaxis_title="Matching records in each index", hovermode="x unified", xaxis=dict(dtick=5, tickformat="d"))
+            st.plotly_chart(database_chart, use_container_width=True)
+            st.markdown("**Annual totals by database**")
+            st.dataframe(total_by_year, use_container_width=True, hide_index=True)
         st.caption(
-            "These annual counts come from Europe PMC's total hitCount for each year, independently of the capped paper list. "
-            "Keyword lines may overlap because a paper can match multiple terms. Europe PMC coverage varies by journal and publication type."
+            "The annual database totals are each index's own hit count and are not deduplicated across databases; the same paper may be indexed by more than one source. "
+            "Keyword lines are Europe PMC counts and can overlap because a paper may match multiple terms. Coverage and search behavior vary by index."
         )
 
     with tab_topics:
@@ -903,6 +1003,8 @@ if not df.empty:
                 "no meaningful topics: the dictionary is selective and may not yet include the terminology in your field."
             )
         else:
+            topic_paper_exports = build_topic_paper_exports(df)
+            topic_summary_with_dois = add_topic_dois_to_summary(topic_overall, topic_paper_exports)
             st.markdown("**Research themes found in this paper set**")
             topic_chart = px.bar(
                 topic_overall.head(25).sort_values("Papers"),
@@ -916,6 +1018,20 @@ if not df.empty:
             )
             st.plotly_chart(topic_chart, use_container_width=True)
             st.dataframe(topic_overall, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Download research-topic totals with DOIs as CSV",
+                data=topic_summary_with_dois.to_csv(index=False).encode("utf-8-sig"),
+                file_name="chemistry_research_topic_totals_with_dois.csv",
+                mime="text/csv",
+                key="download_topic_totals_doi_csv",
+            )
+            st.download_button(
+                "Download paper records by research topic as CSV",
+                data=topic_paper_exports.to_csv(index=False).encode("utf-8-sig"),
+                file_name="chemistry_research_topic_paper_records.csv",
+                mime="text/csv",
+                key="download_topic_paper_records_csv",
+            )
 
             if not topic_yearly.empty:
                 default_topics = topic_overall.head(min(8, len(topic_overall)))["Topic"].tolist()
@@ -969,6 +1085,8 @@ if not df.empty:
         st.subheader("Reaction-family and functional-group landscape")
         st.caption("A transparent text-screening tool: it recognises curated reaction names, synonyms and abbreviations alongside functional-group terms. Expand a paper to inspect the exact matched phrase and surrounding text. It does not infer reaction mechanisms or inspect molecular structures.")
         reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
+        reaction_counts_with_dois = build_reactivity_category_summary(df, reaction_counts, "Category", REACTION_FAMILIES)
+        group_counts_with_dois = build_reactivity_category_summary(df, group_counts, "Functional group", FUNCTIONAL_GROUPS)
         if reaction_counts.empty and group_counts.empty:
             st.info("No reaction-family or functional-group mentions were detected in the retrieved titles and abstracts.")
         else:
@@ -984,7 +1102,7 @@ if not df.empty:
                 reaction_chart = px.bar(reaction_counts.sort_values("Papers"), x="Papers", y="Category", orientation="h", title="Reaction families ranked by number of papers")
                 reaction_chart.update_layout(xaxis_title="Papers mentioning transformation", yaxis_title="", height=max(500, 28 * len(reaction_counts)))
                 st.plotly_chart(reaction_chart, use_container_width=True)
-                st.dataframe(reaction_counts, use_container_width=True, hide_index=True)
+                st.dataframe(reaction_counts_with_dois, use_container_width=True, hide_index=True)
                 if not reaction_yearly.empty:
                     selected_reactions = st.multiselect("Reaction families to compare over time", reaction_counts["Category"].tolist(), default=reaction_counts.head(min(8, len(reaction_counts)))["Category"].tolist(), key="reactivity_yearly_selection")
                     if selected_reactions:
@@ -997,7 +1115,7 @@ if not df.empty:
                 group_chart = px.bar(group_counts.sort_values("Papers"), x="Papers", y="Functional group", orientation="h", title="Functional groups ranked by number of papers")
                 group_chart.update_layout(xaxis_title="Papers mentioning group", yaxis_title="", height=max(420, 26 * len(group_counts)))
                 st.plotly_chart(group_chart, use_container_width=True)
-                st.dataframe(group_counts, use_container_width=True, hide_index=True)
+                st.dataframe(group_counts_with_dois, use_container_width=True, hide_index=True)
                 if not group_yearly.empty:
                     selected_groups = st.multiselect("Functional groups to compare over time", group_counts["Functional group"].tolist(), default=group_counts.head(min(8, len(group_counts)))["Functional group"].tolist(), key="functional_group_yearly_selection")
                     if selected_groups:
@@ -1195,8 +1313,10 @@ if not df.empty:
             key="download_csv",
         )
         reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
+        reaction_counts_with_dois = build_reactivity_category_summary(df, reaction_counts, "Category", REACTION_FAMILIES)
+        group_counts_with_dois = build_reactivity_category_summary(df, group_counts, "Functional group", FUNCTIONAL_GROUPS)
         reactivity_exports = []
-        for category, summary in [("Reaction family", reaction_counts), ("Functional group", group_counts)]:
+        for category, summary in [("Reaction family", reaction_counts_with_dois), ("Functional group", group_counts_with_dois)]:
             if not summary.empty:
                 category_column = "Category" if category == "Reaction family" else "Functional group"
                 for _, item in summary.iterrows():
@@ -1206,6 +1326,7 @@ if not df.empty:
                         "Year": "",
                         "Papers": int(item["Papers"]),
                         "Share of retrieved papers (%)": item["Share of retrieved papers"],
+                        "DOIs": item.get("DOIs", ""),
                     })
         for category, yearly_data in [("Reaction family", reaction_yearly), ("Functional group", group_yearly)]:
             if not yearly_data.empty:
@@ -1220,7 +1341,7 @@ if not df.empty:
                     })
         reactivity_summary_csv = pd.DataFrame(
             reactivity_exports,
-            columns=["Analysis", "Category", "Year", "Papers", "Share of retrieved papers (%)"],
+            columns=["Analysis", "Category", "Year", "Papers", "Share of retrieved papers (%)", "DOIs"],
         )
         reactivity_paper_exports = build_reactivity_paper_exports(df)
         # Keep category summaries and individual paper records together in one CSV.
@@ -1248,17 +1369,33 @@ if not df.empty:
             mime="text/csv",
             key="download_reactivity_paper_records_csv",
         )
+        reactivity_excel_buffer = io.BytesIO()
+        with pd.ExcelWriter(reactivity_excel_buffer, engine="openpyxl") as writer:
+            reaction_counts_with_dois.to_excel(writer, index=False, sheet_name="Reaction family totals")
+            group_counts_with_dois.to_excel(writer, index=False, sheet_name="Functional group totals")
+            reactivity_paper_exports.to_excel(writer, index=False, sheet_name="Paper DOI records")
+            reaction_yearly.to_excel(writer, index=False, sheet_name="Reactions by year")
+            group_yearly.to_excel(writer, index=False, sheet_name="Groups by year")
+        st.download_button(
+            "Download category totals and associated DOIs as Excel",
+            data=reactivity_excel_buffer.getvalue(),
+            file_name="chemistry_reactivity_categories_with_dois.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_reactivity_categories_excel",
+        )
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Papers")
             st.session_state.trend_keywords.to_excel(writer, index=False, sheet_name="Keyword trends")
             st.session_state.trend_totals.to_excel(writer, index=False, sheet_name="Combined yearly counts")
             topic_overall, topic_yearly = extract_topics(df)
-            topic_overall.to_excel(writer, index=False, sheet_name="Topic terms")
+            topic_paper_exports = build_topic_paper_exports(df)
+            add_topic_dois_to_summary(topic_overall, topic_paper_exports).to_excel(writer, index=False, sheet_name="Topic terms")
             topic_yearly.to_excel(writer, index=False, sheet_name="Topic terms by year")
+            topic_paper_exports.to_excel(writer, index=False, sheet_name="Topic paper records")
             reaction_counts, group_counts, reaction_yearly, group_yearly = analyse_reactivity(df)
-            reaction_counts.to_excel(writer, index=False, sheet_name="Reaction families")
-            group_counts.to_excel(writer, index=False, sheet_name="Functional groups")
+            reaction_counts_with_dois.to_excel(writer, index=False, sheet_name="Reaction families")
+            group_counts_with_dois.to_excel(writer, index=False, sheet_name="Functional groups")
             reaction_yearly.to_excel(writer, index=False, sheet_name="Reactions by year")
             group_yearly.to_excel(writer, index=False, sheet_name="Groups by year")
             reactivity_paper_exports.to_excel(writer, index=False, sheet_name="Reactivity paper lists")
