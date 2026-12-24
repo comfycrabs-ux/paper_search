@@ -30,7 +30,7 @@ with st.sidebar:
     )
     logic = st.radio("Combine terms", ["Any term (OR)", "All terms (AND)"], horizontal=False)
     year_now = date.today().year
-    year_range = st.slider("Publication years", 1900, year_now, (2000, year_now))
+    year_range = st.slider("Publication years", 1900, year_now, (1960, year_now))
     retrieve_all = st.checkbox("Retrieve all matching papers (no cap)", value=True, help="Fetch every matching record using paginated requests. Very broad searches can take a while.")
     max_results = None if retrieve_all else st.select_slider("Maximum papers to retrieve", options=[1000, 5000, 10000, 25000, 50000, 100000], value=10000)
     include_preprints = st.checkbox("Include preprints", value=False)
@@ -164,6 +164,55 @@ def normalize(papers: list[dict[str, Any]]) -> pd.DataFrame:
 
         df = df.sort_values(["Year", "Title"], ascending=[False, True], na_position="last").reset_index(drop=True)
     return df
+
+# Canonical older references that are poorly represented in some general biomedical
+# indexes. These are added only when the user's search explicitly targets topochemistry.
+# The year slider still controls whether they are included.
+TOPochemistry_SEED_PAPERS = [
+    {
+        "pubYear": "1964",
+        "title": "383. Topochemistry. Part I. A Survey",
+        "authorString": "M. D. Cohen; G. M. J. Schmidt",
+        "journalTitle": "Journal of the Chemical Society (Resumed)",
+        "doi": "10.1039/JR9640001996",
+        "abstractText": "A survey of solid-state reactions of organic compounds, discussing the topochemical postulate that reactions in crystals occur with minimum atomic or molecular movement.",
+        "citedByCount": 0,
+        "pubType": "journal article",
+    },
+    {
+        "pubYear": "1964",
+        "title": "384. Topochemistry. Part II. The Photochemistry of Trans-Cinnamic Acids",
+        "authorString": "M. D. Cohen; G. M. J. Schmidt; F. I. Sonntag",
+        "journalTitle": "Journal of the Chemical Society (Resumed)",
+        "doi": "10.1039/JR9640002000",
+        "abstractText": "",
+        "citedByCount": 0,
+        "pubType": "journal article",
+    },
+    {
+        "pubYear": "1964",
+        "title": "385. Topochemistry. Part III. The Crystal Chemistry of Some Trans-Cinnamic Acids",
+        "authorString": "G. M. J. Schmidt",
+        "journalTitle": "Journal of the Chemical Society (Resumed)",
+        "doi": "10.1039/JR9640002014",
+        "abstractText": "",
+        "citedByCount": 0,
+        "pubType": "journal article",
+    },
+]
+
+
+def add_curated_historical_references(papers: list[dict[str, Any]], terms: list[str], years: tuple[int, int]) -> list[dict[str, Any]]:
+    """Supplement Europe PMC results with known canonical references for explicit topochemistry searches."""
+    if not any(re.search(r"\btopochem(?:istry|ical)\b", term, flags=re.IGNORECASE) for term in terms):
+        return papers
+    existing_dois = {str(p.get("doi", "")).strip().casefold() for p in papers if p.get("doi")}
+    supplements = [
+        paper for paper in TOPochemistry_SEED_PAPERS
+        if years[0] <= int(paper["pubYear"]) <= years[1]
+        and paper["doi"].casefold() not in existing_dois
+    ]
+    return papers + supplements
 
 
 # Topic analysis uses a curated chemistry research-theme dictionary rather than generic word counts.
@@ -736,6 +785,7 @@ if search_button:
         with st.spinner("Searching Europe PMC and retrieving article metadata…"):
             try:
                 results = fetch_papers(query, max_results)
+                results = add_curated_historical_references(results, terms, year_range)
                 st.session_state.papers_df = normalize(results)
                 st.session_state.search_terms = terms
                 st.session_state.search_query = query
@@ -1127,6 +1177,15 @@ if not df.empty:
             file_name="chemistry_reactivity_analysis.csv",
             mime="text/csv",
             key="download_reactivity_csv",
+        )
+        # Dedicated one-row-per-paper-per-category export: the category summary CSV
+        # above is useful for counts, while this file preserves paper metadata/links.
+        st.download_button(
+            "Download reaction/functional-group paper records as CSV",
+            data=reactivity_paper_exports.to_csv(index=False).encode("utf-8-sig"),
+            file_name="chemistry_reactivity_paper_records.csv",
+            mime="text/csv",
+            key="download_reactivity_paper_records_csv",
         )
         excel_buffer = io.BytesIO()
         with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
